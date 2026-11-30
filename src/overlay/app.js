@@ -71,6 +71,15 @@ const canSeek = () => !!ctx.s.source && !!ctx.s.ready && !ctx.s.ad.showing;
 
 const sendVolume = throttle((v) => pane.send('player', { name: 'setVolume', arg: v }), 50);
 const sendRate = throttle((r) => pane.send('player', { name: 'setRate', arg: r }), 60);
+
+// While the user drags the speed or volume slider, the player's own reports lag a step
+// behind; showing them would make the slider jump back and forth. What the user set wins
+// until the player has had time to catch up.
+const userSet = { rate: null, volume: null };
+const HOLD_MS = 900;
+function holdUserValue(key, value) {
+  userSet[key] = { value, until: performance.now() + HOLD_MS };
+}
 const sendSeek = throttle((t) => pane.send('player', { name: 'seek', arg: t }), 140);
 
 const api = {
@@ -106,6 +115,7 @@ const api = {
     v = clamp(v, 0, 1);
     ctx.s.volume = v;
     ctx.s.muted = false;
+    holdUserValue('volume', v);
     sendVolume(v);
     renderControls();
   },
@@ -137,6 +147,7 @@ const api = {
     if (!s.source || !s.rates.length) return;
     const rate = clamp(Math.round(r / RATE_STEP) * RATE_STEP, RATE_MIN, RATE_MAX);
     ctx.s.rate = Number(rate.toFixed(2));
+    holdUserValue('rate', ctx.s.rate);
     sendRate(ctx.s.rate);
     renderControls();
     return ctx.s.rate;
@@ -257,6 +268,12 @@ function render() {
 
 function setState(s) {
   ctx.s = { ...EMPTY_STATE, ...(s || {}) };
+  const t = performance.now();
+  if (userSet.rate && t < userSet.rate.until && ctx.s.source) ctx.s.rate = userSet.rate.value;
+  if (userSet.volume && t < userSet.volume.until && ctx.s.source) {
+    ctx.s.volume = userSet.volume.value;
+    ctx.s.muted = false;
+  }
   if (!ctx.s.captions) ctx.s.captions = EMPTY_STATE.captions;
   if (!ctx.s.ad) ctx.s.ad = EMPTY_STATE.ad;
   stamp = performance.now();

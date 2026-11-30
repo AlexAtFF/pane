@@ -332,6 +332,23 @@ class Party {
     const act = this.actionFor(name, arg);
     if (!act) return false;
     this.execute(act);
+    if (act.kind === 'rate') {
+      // Dragging the speed slider sends a stream of speeds; the party only needs where it
+      // ends up. (Until then, don't let the host's old speed pull the slider back.)
+      this.pendingRate = act.r;
+      if (!this.isHost) this.holdUntil = now() + 1500;
+      clearTimeout(this.rateTimer);
+      this.rateTimer = setTimeout(() => {
+        const settled = { kind: 'rate', r: this.pendingRate };
+        if (this.closed) return;
+        if (this.isHost) this.hostApply(settled, null);
+        else {
+          this.send(this.hostId, { type: 'act', ...settled });
+          this.holdUntil = now() + 1500;
+        }
+      }, 350);
+      return true;
+    }
     if (this.isHost) this.hostApply(act, null);
     else {
       this.send(this.hostId, { type: 'act', ...act });

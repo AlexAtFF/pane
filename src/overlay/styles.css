@@ -1487,7 +1487,9 @@ body.dropping #drop {
 }
 
 .speed-value {
-  min-width: 46px;
+  /* fixed width: "1×" and "1.65×" must not shift the slider next to it */
+  flex: none;
+  width: 58px;
   height: 28px;
   padding: 0 6px;
   border-radius: 8px;
@@ -1670,7 +1672,10 @@ body.party-waiting:not(.is-empty):not(.has-error) #party-wait {
 }
 
 .party-note {
-  margin-left: 12px;
+  /* above the bar, out of its layout: its changing text must not push the controls around */
+  position: absolute;
+  left: 12px;
+  bottom: 62px;
   padding: 3px 9px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.12);
