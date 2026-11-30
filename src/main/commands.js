@@ -12,6 +12,7 @@ const hotkeys = require('./hotkeys');
 const history = require('./history');
 const providers = require('./providers');
 const menu = require('./menu');
+const party = require('./party');
 
 /** The slice of settings.json (plus app facts) the overlay needs. */
 function publicConfig() {
@@ -35,6 +36,7 @@ const commands = {
   player: (pw, { name, arg }) => pw.player(name, arg),
   mute: (pw) => pw.toggleMute(),
   open(pw, { input, newWindow }, manager) {
+    if (party.parseInvite(String(input || '')) && /pane:\/\/party\//i.test(String(input))) return manager.openInvite(pw, String(input).trim());
     const source = providers.parse(String(input || ''));
     if (!source) return pw.toOverlay('toast', { kind: 'error', text: "That isn't a YouTube or Twitch link" });
     if (newWindow) manager.create(source, { near: pw });
@@ -42,6 +44,16 @@ const commands = {
   },
   reload: (pw) => pw.reload(),
   'queue:add': (pw, { input }) => pw.enqueue(String(input || '')),
+  'party:start': (pw, { name }, manager) => manager.startParty(pw, String(name || '')),
+  'party:join': (pw, { invite, name }, manager) => manager.joinParty(pw, String(invite || ''), String(name || '')),
+  'party:leave': (pw) => pw.party && pw.party.leave(),
+  'party:chat': (pw, { text }) => pw.party && pw.party.say(String(text || '')),
+  'party:react': (pw, { emoji }) => pw.party && pw.party.react(String(emoji || '')),
+  'party:copy': (pw) => {
+    if (!pw.party) return;
+    require('electron').clipboard.writeText(pw.party.invite());
+    pw.toOverlay('toast', { kind: 'info', text: 'Invite link copied' });
+  },
   'queue:next': (pw) => pw.playNext(0),
   'queue:play': (pw, { index }) => pw.playNext(Number(index)),
   'queue:remove': (pw, { index }) => pw.dequeue(Number(index)),
@@ -80,12 +92,22 @@ const queries = {
     win: pw.winState(),
     state: pw.state,
     queue: pw.queueState(),
+    party: pw.party ? pw.party.view() : { active: false },
+    pendingInvite: pw.pendingInvite || null,
     accounts: { ...manager.accounts },
     historyTab: manager.historyTab,
   }),
   'clipboard-link': () => {
     const link = clip.readLink();
     return link ? { url: link.url, provider: link.provider } : null;
+  },
+  // For the start/join box: the saved name, and an invite if one is on the clipboard.
+  'party:info': () => {
+    let text = '';
+    try {
+      text = String(require('electron').clipboard.readText() || '').trim();
+    } catch {}
+    return { name: party.savedName(), invite: party.parseInvite(text) && /^pane:\/\/party\//i.test(text) ? text : null };
   },
   history: (_pw, { provider }) => (providers.get(provider) ? history.list(provider) : []),
   // Sign-in brought over from the user's browser (see accounts.js importCookies).

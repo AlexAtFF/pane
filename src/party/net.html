@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Hidden page that holds a watch party's network connections (WebRTC only exists in a page).
+     It knows nothing about video: it opens connections and passes messages to and from
+     src/main/party.js, which does all the deciding. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; connect-src https://0.peerjs.com wss://0.peerjs.com"
+    />
+    <title>Pane watch party</title>
+  </head>
+  <body>
+    <script src="../../node_modules/peerjs/dist/peerjs.min.js"></script>
+    <script src="net.js"></script>
+  </body>
+</html>

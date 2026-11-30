@@ -1,0 +1,781 @@
+'use strict';
+// Watch party: several people's Panes play the same video in step. Each Pane still plays the
+// video from the site itself; only the controls are shared.
+//
+//   Start   right-click > Start watch party. This window becomes the HOST; an invite
+//           (pane://party/<code>) is copied to the clipboard.
+//   Join    open the invite (link box, right-click > Join watch party, or clicking it).
+//
+// The host is the reference. It holds the shared state (which video, playing or not, speed)
+// and its own player's position is "the" position. Every message goes through the host
+// (the network side, src/party/net.js, is a star). Guests:
+//   - send what their user did (play, pause, seek, speed, open a video, queue changes);
+//   - follow the host's state: same video, same play/pause, same speed, and catch up when
+//     they drift (a nudge in speed for small gaps, a seek for big ones);
+//   - report when they are stuck (loading, buffering, an ad being removed). While anyone is
+//     stuck the host pauses everyone ("Waiting for Sam"), for up to WAIT_LIMIT.
+// Chat, reactions and the member list go through the host too.
+//
+// Everything that arrives from another PC is untrusted: validate() checks every message,
+// links only ever go through providers.parse, and text is length-capped (the overlay shows
+// it with textContent).
+
+const { BrowserWindow, clipboard, ipcMain } = require('electron');
+const path = require('path');
+const crypto = require('crypto');
+const providers = require('./providers');
+const config = require('./config');
+
+const PROTOCOL = 1;
+const INVITE_PREFIX = 'pane://party/';
+const REACTIONS = ['😂', '😮', '❤️', '🔥', '👏', '😢'];
+const HEARTBEAT_MS = 1500;
+const WAIT_LIMIT_MS = 20000; // stop waiting for someone who has been stuck this long
+const STUCK_AFTER_MS = 900; // a hiccup shorter than this doesn't stop anyone
+const SEEK_GAP = 1.5; // seconds apart before a guest jumps
+const PAUSED_GAP = 0.25; // while paused a jump costs nothing, so line up closely
+const NUDGE_START = 0.3; // seconds apart before a guest speeds up / slows down a little...
+const NUDGE_STOP = 0.12; // ...until it is this close
+const NUDGE_GAIN = 0.15; // speed change per second of gap (1 s behind: 15% faster)
+const NUDGE_MIN = 0.04;
+const NUDGE_MAX = 0.2;
+
+const parties = new Set();
+let ipcWired = false;
+
+const now = () => Date.now();
+const clampText = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** "pane://party/abc123" (or just the code) -> host peer id, or null. */
+function parseInvite(text) {
+  const m = /^(?:pane:\/\/party\/)?([a-z0-9]{6,24})\/?$/i.exec(String(text || '').trim());
+  return m ? `pane-${m[1].toLowerCase()}` : null;
+}
+const inviteFor = (hostId) => `${INVITE_PREFIX}${hostId.replace(/^pane-/, '')}`;
+
+/** A source's identity, to tell whether two Panes are on the same video. */
+const keyOf = (source) => (source ? `${source.provider}:${source.id || source.url}` : null);
+
+function savedName() {
+  const p = config.get().party;
+  return (p && clampText(p.name, 24)) || '';
+}
+
+function wireIpc() {
+  if (ipcWired) return;
+  ipcWired = true;
+  ipcMain.on('pane:party-net', (event, data) => {
+    for (const party of parties) if (party.net && !party.net.isDestroyed() && party.net.webContents.id === event.sender.id) party.onNet(data);
+  });
+}
+
+class Party {
+  /**
+   * @param {object} pw     the PlayerWindow this party lives in
+   * @param {{role: 'host'|'guest', name: string, hostId?: string}} opts
+   */
+  constructor(pw, { role, name, hostId }) {
+    wireIpc();
+    this.pw = pw;
+    this.isHost = role === 'host';
+    this.name = clampText(name, 24) || 'Guest';
+    this.hostId = this.isHost ? `pane-${crypto.randomBytes(8).toString('hex').slice(0, 10)}` : hostId;
+    this.myId = null;
+    this.connected = false;
+    this.closed = false;
+    this.members = new Map(); // host: peer id -> { name, stuckSince }
+    this.memberList = []; // what everyone sees: [{ id, name, host, stuck }]
+    this.chat = []; // last 50: { from, text, ts }
+    this.note = null; // { text, at } "Sam paused"
+    this.timers = [];
+
+    // host: the shared state
+    this.wantPlaying = true;
+    this.waiting = [];
+    this.lastBroadcastKey = '';
+    this.selfStuckSince = 0;
+
+    // guest: what the host last said, and the clock difference to the host
+    this.remote = null;
+    this.offset = 0;
+    this.rtts = [];
+    this.nudging = false;
+    this.reportedStuck = false;
+    this.stuckSince = 0;
+    this.lastReconcile = 0;
+
+    parties.add(this);
+    this.net = new BrowserWindow({
+      show: false,
+      webPreferences: { preload: path.join(__dirname, '..', 'party', 'preload.js'), sandbox: true, contextIsolation: true, backgroundThrottling: false },
+    });
+    this.net.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    this.net.webContents.on('will-navigate', (e) => e.preventDefault());
+    this.net.loadFile(path.join(__dirname, '..', 'party', 'net.html'));
+    this.push();
+  }
+
+  // ---- network ----------------------------------------------------------------
+
+  cmd(c) {
+    if (this.net && !this.net.isDestroyed()) this.net.webContents.send('pane:party-cmd', c);
+  }
+
+  send(to, msg, except) {
+    this.cmd({ op: 'send', to, msg, except });
+  }
+
+  onNet(data) {
+    if (this.closed || !data || typeof data !== 'object') return;
+    switch (data.ev) {
+      case 'ready':
+        this.cmd(this.isHost ? { op: 'host', id: this.hostId } : { op: 'join', host: this.hostId });
+        break;
+      case 'open':
+        this.myId = String(data.id || '');
+        if (this.isHost) {
+          this.connected = true;
+          this.memberList = [{ id: this.myId, name: this.name, host: true, stuck: false }];
+          this.timers.push(setInterval(() => this.heartbeat(), HEARTBEAT_MS));
+          clipboard.writeText(this.invite());
+          this.toast('Watch party started · invite link copied. Send it to your friends.');
+          this.broadcastState(true);
+        }
+        this.push();
+        break;
+      case 'peer-joined':
+        if (!this.isHost && data.peer === this.hostId) {
+          this.send(this.hostId, { type: 'hello', v: PROTOCOL, name: this.name });
+          this.timers.push(setInterval(() => this.ping(), 4000));
+          this.timers.push(setInterval(() => this.reconcile(), 700));
+          this.ping();
+        }
+        break;
+      case 'peer-left':
+        if (this.isHost) this.dropMember(String(data.peer));
+        else if (data.peer === this.hostId) this.end('The watch party ended.');
+        break;
+      case 'message':
+        this.onMessage(String(data.peer || ''), data.msg);
+        break;
+      case 'error':
+        if (data.kind === 'unavailable-id' && this.isHost) return this.end('Could not start the watch party. Try again.');
+        if (data.kind === 'no-host' || data.kind === 'peer-unavailable') return this.end('No watch party found for that invite. It may have ended.');
+        if (data.kind === 'network' || data.kind === 'server-error' || data.kind === 'socket-error') {
+          if (!this.connected) this.end("Couldn't reach the watch party service. Check your internet connection.");
+        }
+        break;
+      case 'closed':
+        if (!this.closed) this.end(this.isHost ? 'The watch party ended.' : 'Lost the connection to the watch party.');
+        break;
+      default:
+    }
+  }
+
+  invite() {
+    return inviteFor(this.hostId);
+  }
+
+  // ---- messages -----------------------------------------------------------------
+
+  onMessage(from, msg) {
+    if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+    if (this.isHost) this.hostMessage(from, msg);
+    else if (from === this.hostId) this.guestMessage(msg);
+  }
+
+  hostMessage(from, msg) {
+    const member = this.members.get(from);
+    if (msg.type === 'hello') {
+      if (msg.v !== PROTOCOL) return this.send(from, { type: 'bye', text: 'Your Pane and the host\'s are different versions. Update Pane and try again.' });
+      if (this.members.size >= 15) return this.send(from, { type: 'bye', text: 'This watch party is full.' });
+      let name = clampText(msg.name, 24) || 'Guest';
+      const taken = new Set([this.name, ...[...this.members.values()].map((m) => m.name)]);
+      for (let i = 2; taken.has(name); i++) name = `${clampText(msg.name, 21) || 'Guest'} ${i}`;
+      this.members.set(from, { name, stuckSince: 0 });
+      this.refreshMembers();
+      this.send(from, { type: 'welcome', you: from, name, chat: this.chat.slice(-30), queue: this.queueItems() });
+      this.broadcastState(true);
+      return;
+    }
+    if (!member) return;
+    switch (msg.type) {
+      case 'ping':
+        if (num(msg.c) !== null) this.send(from, { type: 'pong', c: msg.c, h: now() });
+        break;
+      case 'act':
+        this.hostApply(msg, member.name);
+        break;
+      case 'load': {
+        const source = providers.parse(String(msg.link || ''));
+        if (source && keyOf(source) !== keyOf(this.pw.source)) {
+          this.wantPlaying = true;
+          this.pw.load(source, { fromParty: true });
+          this.noteAll(`${member.name} opened a video`);
+        }
+        break;
+      }
+      case 'status': {
+        const stuck = !!msg.stuck;
+        if (stuck !== !!member.stuckSince) {
+          member.stuckSince = stuck ? now() : 0;
+          this.refreshMembers();
+          this.evaluateWaiting();
+        }
+        break;
+      }
+      case 'chat': {
+        const text = clampText(msg.text, 500);
+        if (text) this.postChat(member.name, text);
+        break;
+      }
+      case 'react':
+        if (REACTIONS.includes(msg.emoji)) this.postReaction(member.name, msg.emoji);
+        break;
+      case 'queue-op':
+        this.queueOp(msg);
+        break;
+      default:
+    }
+  }
+
+  guestMessage(msg) {
+    switch (msg.type) {
+      case 'welcome':
+        this.connected = true;
+        this.name = clampText(msg.name, 24) || this.name;
+        this.myId = String(msg.you || this.myId);
+        this.chat = Array.isArray(msg.chat) ? msg.chat.map(cleanChat).filter(Boolean).slice(-50) : [];
+        this.setQueue(msg.queue);
+        this.toast('Joined the watch party');
+        this.push();
+        break;
+      case 'state':
+        this.remote = { ...cleanState(msg), recv: now() };
+        if (now() > (this.holdUntil || 0) - 1300) this.holdUntil = 0; // the host has caught up with us
+        this.reconcile(true);
+        this.push();
+        break;
+      case 'members':
+        this.memberList = Array.isArray(msg.list)
+          ? msg.list.slice(0, 16).map((m) => ({ id: String(m.id || ''), name: clampText(m.name, 24), host: !!m.host, stuck: !!m.stuck }))
+          : [];
+        this.push();
+        break;
+      case 'pong': {
+        const c = num(msg.c);
+        const h = num(msg.h);
+        if (c === null || h === null) break;
+        const rtt = now() - c;
+        if (rtt < 0 || rtt > 10000) break;
+        this.rtts.push({ rtt, offset: h + rtt / 2 - now() });
+        if (this.rtts.length > 8) this.rtts.shift();
+        // The quickest round trips give the truest clock difference.
+        this.offset = [...this.rtts].sort((a, b) => a.rtt - b.rtt)[0].offset;
+        break;
+      }
+      case 'chat': {
+        const m = cleanChat(msg);
+        if (m) this.addChat(m);
+        break;
+      }
+      case 'react':
+        if (REACTIONS.includes(msg.emoji)) this.pw.toOverlay('party-react', { emoji: msg.emoji, from: clampText(msg.from, 24) });
+        break;
+      case 'note':
+        this.setNote(clampText(msg.text, 80));
+        break;
+      case 'queue':
+        this.setQueue(msg.items);
+        break;
+      case 'bye':
+        this.end(clampText(msg.text, 160) || 'The watch party ended.');
+        break;
+      default:
+    }
+  }
+
+  // ---- what the local user does --------------------------------------------------------
+
+  /** Turn a player command into a party action. Returns null for commands the party doesn't share. */
+  actionFor(name, arg) {
+    const s = this.pw.state || {};
+    switch (name) {
+      case 'toggle': {
+        // By what the party means to do, not what the player is doing this second: while
+        // everyone waits for someone the player is paused, but space still means "pause".
+        const meant = this.isHost ? this.wantPlaying : this.remote ? this.remote.playing : !s.paused;
+        return { kind: s.ended || !meant ? 'play' : 'pause' };
+      }
+      case 'play':
+        return { kind: 'play' };
+      case 'pause':
+        return { kind: 'pause' };
+      case 'seek':
+        return num(arg) === null ? null : { kind: 'seek', t: arg };
+      case 'seekBy':
+        return num(arg) === null ? null : { kind: 'seek', t: (s.time || 0) + arg };
+      case 'seekFraction':
+        return num(arg) === null || !s.duration ? null : { kind: 'seek', t: s.duration * Math.min(Math.max(arg, 0), 0.999) };
+      case 'setRate':
+        return num(arg) === null ? null : { kind: 'rate', r: arg };
+      case 'goLive':
+        return { kind: 'live' };
+      default:
+        return null;
+    }
+  }
+
+  /** PlayerWindow.player hands shared commands here instead of running them. */
+  localAction(name, arg) {
+    const act = this.actionFor(name, arg);
+    if (!act) return false;
+    this.execute(act);
+    if (this.isHost) this.hostApply(act, null);
+    else {
+      this.send(this.hostId, { type: 'act', ...act });
+      // Until the host has answered, don't "correct" what the user just did.
+      this.holdUntil = now() + 1500;
+      if (this.remote && (act.kind === 'play' || act.kind === 'pause')) this.remote.playing = act.kind === 'play';
+    }
+    return true;
+  }
+
+  /** Run an action on this window's own player, without it coming back to the party. */
+  execute(act) {
+    const pw = this.pw;
+    if (act.kind === 'play') pw.player('play', null, { fromParty: true });
+    else if (act.kind === 'pause') pw.player('pause', null, { fromParty: true });
+    else if (act.kind === 'seek') pw.player('seek', act.t, { fromParty: true });
+    else if (act.kind === 'rate') pw.player('setRate', act.r, { fromParty: true });
+    else if (act.kind === 'live') pw.player('goLive', null, { fromParty: true });
+  }
+
+  /** Host: apply an action (by = a guest's name, or null for the host's own). */
+  hostApply(raw, by) {
+    const act = { kind: String(raw.kind || '') };
+    if (act.kind === 'seek') {
+      act.t = num(raw.t);
+      if (act.t === null) return;
+    } else if (act.kind === 'rate') {
+      act.r = num(raw.r);
+      if (act.r === null || act.r < 0.25 || act.r > 3) return;
+    } else if (!['play', 'pause', 'live'].includes(act.kind)) return;
+    if (by) this.execute(act); // the host's own action has already run
+    if (act.kind === 'play') this.wantPlaying = true;
+    if (act.kind === 'pause') this.wantPlaying = false;
+    const who = by || this.name;
+    const what = { play: 'pressed play', pause: 'paused', seek: 'skipped', rate: `set speed to ${Number((act.r || 1).toFixed(2))}×`, live: 'jumped to live' }[act.kind];
+    this.noteAll(`${who} ${what}`);
+    this.evaluateWaiting();
+    // Send the new state now, and again once the player has actually moved.
+    this.broadcastState(true, act.kind === 'seek' ? act.t : null);
+    setTimeout(() => this.broadcastState(true), 450);
+  }
+
+  /** PlayerWindow.load hands the party every video this window opens by itself. */
+  localLoad(source) {
+    if (this.isHost) {
+      this.wantPlaying = true;
+      setTimeout(() => this.broadcastState(true), 50);
+    } else {
+      this.send(this.hostId, { type: 'load', link: source.url });
+    }
+  }
+
+  // ---- host: the shared state ----------------------------------------------------------
+
+  /** True when this Pane can't keep up right now (loading, buffering, an ad being removed). */
+  selfStuck() {
+    const s = this.pw.state || {};
+    if (!this.pw.source) return true;
+    if (s.error) return false; // an error won't clear by waiting
+    if (s.loading || !s.ready || (s.ad && s.ad.showing)) return true;
+    // "Playing" but not moving: a site can hold a video still (after a seek, say) without
+    // calling it buffering.
+    if (!s.paused && !s.ended && now() - (this.movedAt || now()) > 1300) return true;
+    // Only a player that is trying to play and can't counts. (A paused player hardly loads
+    // ahead, so "paused with little loaded" would keep everyone waiting for each other.)
+    return !!s.buffering;
+  }
+
+  sharedState(seekTarget) {
+    const s = this.pw.state || {};
+    const source = this.pw.source;
+    return {
+      type: 'state',
+      link: source ? source.url : null,
+      key: keyOf(source),
+      playing: this.wantPlaying,
+      waiting: this.waiting,
+      // the position as of now: the last report from the page can be a fraction of a second old
+      t:
+        seekTarget !== null && seekTarget !== undefined
+          ? seekTarget
+          : (num(s.time) || 0) + (!s.paused && !s.buffering && this.pw.stateAt ? ((now() - this.pw.stateAt) / 1000) * (s.rate || 1) : 0),
+      h: now(),
+      rate: this.pw.rate || 1,
+      live: !!s.isLive,
+      ended: !!s.ended,
+    };
+  }
+
+  broadcastState(force, seekTarget) {
+    if (!this.isHost || this.closed || !this.connected) return;
+    const st = this.sharedState(seekTarget);
+    const key = JSON.stringify([st.key, st.playing, st.waiting, st.rate]);
+    if (!force && key === this.lastBroadcastKey) return;
+    this.lastBroadcastKey = key;
+    this.send('*', st);
+    this.push();
+  }
+
+  heartbeat() {
+    if (!this.isHost) return;
+    this.evaluateWaiting();
+    this.enforceHost();
+    this.broadcastState(true);
+  }
+
+  /** Host: who is everyone waiting for? Pauses the host's own player while anyone is. */
+  evaluateWaiting() {
+    if (!this.isHost) return;
+    const t = now();
+    const selfStuck = this.selfStuck();
+    if (selfStuck && !this.selfStuckSince) this.selfStuckSince = t;
+    if (!selfStuck) this.selfStuckSince = 0;
+    const waiting = [];
+    if (this.wantPlaying) {
+      const consider = (name, since) => {
+        if (since && t - since > STUCK_AFTER_MS && t - since < WAIT_LIMIT_MS) waiting.push(name);
+      };
+      consider(this.name, this.selfStuckSince); // the host's own player stalling holds everyone too
+      for (const m of this.members.values()) consider(m.name, m.stuckSince);
+    }
+    if (JSON.stringify(waiting) !== JSON.stringify(this.waiting)) {
+      this.waiting = waiting;
+      this.enforceHost();
+      this.broadcastState(true);
+      this.refreshMembers();
+    }
+  }
+
+  /** Host: make its own player match the shared state. */
+  enforceHost() {
+    const s = this.pw.state || {};
+    if (!this.pw.source || !s.hasPlayer || s.ended || s.error || s.loading) return;
+    const shouldPlay = this.wantPlaying && !this.waiting.length;
+    // (A player that was reloaded while paused sits unstarted, not ready, until told to play.)
+    if (shouldPlay && s.paused) this.execute({ kind: 'play' });
+    else if (!shouldPlay && !s.paused && s.ready) this.execute({ kind: 'pause' });
+  }
+
+  /**
+   * A player that shows an error in a party (the site's "something went wrong", often after
+   * a burst of seeks) is reloaded on its own after a few seconds, at most every 15 s; the
+   * party then brings it back to the shared position.
+   */
+  retryIfBroken() {
+    const s = this.pw.state || {};
+    const t = now();
+    if (!s.error || !this.pw.source) {
+      this.errorSince = 0;
+      return;
+    }
+    if (!this.errorSince) this.errorSince = t;
+    if (t - this.errorSince > 3000 && t - (this.lastRetry || 0) > 15000) {
+      this.lastRetry = t;
+      this.errorSince = 0;
+      this.pw.load(this.pw.source, { fromParty: true });
+    }
+  }
+
+  /** Remember when the position last moved (see selfStuck). */
+  trackMovement() {
+    const s = this.pw.state || {};
+    const t = num(s.time);
+    if (s.paused || t === null || this.lastTime === undefined || Math.abs(t - this.lastTime) > 0.05 || !this.movedAt) this.movedAt = now();
+    this.lastTime = t;
+  }
+
+  refreshMembers() {
+    if (!this.isHost) return;
+    const t = now();
+    this.memberList = [
+      { id: this.myId, name: this.name, host: true, stuck: false },
+      ...[...this.members.entries()].map(([id, m]) => ({ id, name: m.name, host: false, stuck: !!m.stuckSince && t - m.stuckSince > STUCK_AFTER_MS })),
+    ];
+    this.send('*', { type: 'members', list: this.memberList });
+    this.push();
+  }
+
+  dropMember(id) {
+    if (!this.members.delete(id)) return;
+    this.refreshMembers();
+    this.evaluateWaiting();
+  }
+
+  noteAll(text) {
+    this.setNote(text);
+    if (this.isHost) this.send('*', { type: 'note', text });
+  }
+
+  // ---- guest: following the host ---------------------------------------------------------
+
+  /** Report "stuck" to the host when it changes (after STUCK_AFTER_MS, so hiccups don't count). */
+  reportStatus() {
+    const stuck = this.selfStuck() || (this.remote && this.remote.key !== keyOf(this.pw.source));
+    const t = now();
+    if (stuck && !this.stuckSince) this.stuckSince = t;
+    if (!stuck) this.stuckSince = 0;
+    const report = stuck && t - this.stuckSince > STUCK_AFTER_MS / 2;
+    if (report !== this.reportedStuck) {
+      this.reportedStuck = report;
+      this.send(this.hostId, { type: 'status', stuck: report });
+    }
+  }
+
+  reconcile(fromHost) {
+    if (this.isHost || this.closed || !this.remote) return;
+    const t = now();
+    if (!fromHost && t - this.lastReconcile < 400) return;
+    this.lastReconcile = t;
+    const r = this.remote;
+    const pw = this.pw;
+    // Same video
+    if (r.link && r.key !== keyOf(pw.source)) {
+      const source = providers.parse(r.link);
+      if (source && keyOf(source) !== this.loadingKey) {
+        this.loadingKey = keyOf(source);
+        pw.load(source, { fromParty: true });
+      }
+      this.reportStatus();
+      return;
+    }
+    this.loadingKey = null;
+    this.reportStatus();
+    const s = pw.state || {};
+    const playing = r.playing && !r.waiting.length;
+    if (t < (this.holdUntil || 0)) return;
+    if (!s.ready && s.hasPlayer && !s.loading && !s.error && s.paused && playing) return void this.execute({ kind: 'play' });
+    if (!s.ready || s.loading || s.error || (s.ad && s.ad.showing)) return;
+    // Same speed (unless nudging to catch up)
+    if (!this.nudging && Math.abs((pw.rate || 1) - r.rate) > 0.001) this.execute({ kind: 'rate', r: r.rate });
+    // Same play / pause
+    if (r.ended && s.ended) return;
+    if (playing && s.paused && !s.ended) this.execute({ kind: 'play' });
+    if (!playing && !s.paused) this.execute({ kind: 'pause' });
+    // Same position
+    const seekable = !s.isLive || s.seekEnd > s.seekStart;
+    if (!seekable) return;
+    const hostNow = t + this.offset;
+    const expected = r.t + (playing ? ((hostNow - r.h) / 1000) * r.rate : 0);
+    const mine = (num(s.time) || 0) + (!s.paused && pw.stateAt ? ((t - pw.stateAt) / 1000) * (s.rate || 1) : 0);
+    const gap = mine - expected; // > 0: ahead of the host
+    if (Math.abs(gap) > SEEK_GAP || (!playing && Math.abs(gap) > PAUSED_GAP)) {
+      this.stopNudge(r.rate);
+      // Seeking takes a moment; land a little ahead when playing.
+      pw.player('seek', expected + (playing ? 0.25 : 0), { fromParty: true });
+    } else if (playing && (Math.abs(gap) > NUDGE_START || (this.nudging && Math.abs(gap) > NUDGE_STOP))) {
+      // Catch up smoothly: a little faster (or slower), more so the further off.
+      const change = Math.min(Math.max(Math.abs(gap) * NUDGE_GAIN, NUDGE_MIN), NUDGE_MAX);
+      const rate = Number((r.rate * (gap > 0 ? 1 - change : 1 + change)).toFixed(3));
+      if (!this.nudging) this.nudgeSince = t;
+      this.nudging = true;
+      if (t - this.nudgeSince > 25000) {
+        // Not getting there (a site ignoring the speed, say): jump instead.
+        this.stopNudge(r.rate);
+        pw.player('seek', expected + 0.25, { fromParty: true });
+      } else if (Math.abs((s.rate || 1) - rate) > 0.005) pw.player('setRate', rate, { fromParty: true, transient: true });
+    } else if (this.nudging) {
+      this.stopNudge(r.rate);
+    }
+  }
+
+  stopNudge(rate) {
+    if (!this.nudging) return;
+    this.nudging = false;
+    this.pw.player('setRate', rate, { fromParty: true });
+  }
+
+  ping() {
+    this.send(this.hostId, { type: 'ping', c: now() });
+  }
+
+  /** PlayerWindow.onAgentState tells the party about every player update. */
+  onState() {
+    if (this.closed) return;
+    this.trackMovement();
+    this.retryIfBroken();
+    if (this.isHost) {
+      const s = this.pw.state || {};
+      // A jump the host made by itself (a seek through the page, a new position after loading).
+      const jumped = this.lastT !== undefined && Math.abs((s.time || 0) - this.lastT) > 3 && !s.paused;
+      this.lastT = s.time || 0;
+      this.evaluateWaiting();
+      this.broadcastState(jumped);
+    } else {
+      this.reconcile(false);
+    }
+  }
+
+  // ---- chat and reactions --------------------------------------------------------------
+
+  say(text) {
+    const clean = clampText(text, 500);
+    if (!clean) return;
+    if (this.isHost) this.postChat(this.name, clean);
+    else this.send(this.hostId, { type: 'chat', text: clean });
+  }
+
+  react(emoji) {
+    if (!REACTIONS.includes(emoji)) return;
+    if (this.isHost) this.postReaction(this.name, emoji);
+    else this.send(this.hostId, { type: 'react', emoji });
+  }
+
+  postChat(from, text) {
+    const m = { from, text, ts: now() };
+    this.addChat(m);
+    this.send('*', { type: 'chat', ...m });
+  }
+
+  postReaction(from, emoji) {
+    this.pw.toOverlay('party-react', { emoji, from });
+    this.send('*', { type: 'react', emoji, from });
+  }
+
+  addChat(m) {
+    this.chat.push(m);
+    if (this.chat.length > 50) this.chat.shift();
+    this.pw.toOverlay('party-chat', { ...m, me: m.from === this.name });
+  }
+
+  // ---- shared queue ---------------------------------------------------------------------
+
+  queueItems() {
+    return this.pw.queue.map((q) => ({ link: q.source.url, title: q.title, thumb: q.thumb }));
+  }
+
+  /** Host: the queue changed; everyone gets the new list. */
+  queueChanged() {
+    if (this.isHost && this.connected) this.send('*', { type: 'queue', items: this.queueItems() });
+  }
+
+  /** Guest: the host's queue, shown as this window's own. */
+  setQueue(items) {
+    if (!Array.isArray(items)) return;
+    this.pw.queue = items
+      .slice(0, 100)
+      .map((it) => {
+        const source = providers.parse(String((it && it.link) || ''));
+        if (!source) return null;
+        const thumb = typeof it.thumb === 'string' && /^https:\/\/i\.ytimg\.com\//.test(it.thumb) ? it.thumb : null;
+        return { source, title: clampText(it.title, 200) || 'Video', thumb };
+      })
+      .filter(Boolean);
+    this.pw.sendQueue();
+  }
+
+  /** Guest -> host: a queue change made in a guest's window. Host: carry it out. */
+  queueOp(msg) {
+    if (!this.isHost) return this.send(this.hostId, { type: 'queue-op', op: msg.op, link: msg.link, index: msg.index });
+    const index = Number.isInteger(msg.index) ? msg.index : -1;
+    if (msg.op === 'add') {
+      const source = providers.parse(String(msg.link || ''));
+      if (source) this.pw.enqueue(source, { fromParty: true });
+    } else if (msg.op === 'next') this.pw.playNext(0);
+    else if (msg.op === 'play') this.pw.playNext(index);
+    else if (msg.op === 'remove') this.pw.dequeue(index);
+    else if (msg.op === 'clear') this.pw.clearQueue();
+    return undefined;
+  }
+
+  // ---- the overlay ------------------------------------------------------------------------
+
+  setNote(text) {
+    if (!text) return;
+    this.note = { text, at: now() };
+    this.push();
+  }
+
+  toast(text) {
+    this.pw.toOverlay('toast', { kind: 'info', text });
+  }
+
+  view() {
+    const waiting = this.isHost ? this.waiting : (this.remote && this.remote.waiting) || [];
+    return {
+      active: !this.closed,
+      connecting: !this.connected,
+      host: this.isHost,
+      invite: this.invite(),
+      name: this.name,
+      members: this.memberList.map((m) => ({ name: m.name, host: m.host, me: m.name === this.name, stuck: m.stuck })),
+      waitingFor: waiting.filter((n) => n !== this.name),
+      waitingForMe: waiting.includes(this.name),
+      note: this.note && now() - this.note.at < 6000 ? this.note.text : null,
+      chat: this.chat.map((m) => ({ ...m, me: m.from === this.name })),
+      reactions: REACTIONS,
+    };
+  }
+
+  push() {
+    this.pw.toOverlay('party', this.view());
+  }
+
+  // ---- ending ---------------------------------------------------------------------------
+
+  /** Leave (guest) or end the party for everyone (host). */
+  leave() {
+    if (this.closed) return;
+    if (process.env.PANE_PROBE) console.log('[party] leave', new Error().stack.split(String.fromCharCode(10)).slice(2, 6).join(' | '));
+    if (this.isHost) this.send('*', { type: 'bye', text: `${this.name} ended the watch party.` });
+    setTimeout(() => this.end(this.isHost ? 'Watch party ended.' : 'You left the watch party.'), 150);
+  }
+
+  end(text) {
+    if (this.closed) return;
+    if (process.env.PANE_PROBE) console.log('[party] end:', text, new Error().stack.split(String.fromCharCode(10)).slice(2, 6).join(' | '));
+    this.closed = true;
+    for (const t of this.timers) clearInterval(t);
+    this.timers = [];
+    if (this.nudging) this.stopNudge(this.remote ? this.remote.rate : 1);
+    this.cmd({ op: 'close' });
+    setTimeout(() => {
+      try {
+        if (this.net && !this.net.isDestroyed()) this.net.destroy();
+      } catch {}
+    }, 500);
+    parties.delete(this);
+    if (this.pw.party === this) this.pw.party = null;
+    if (!this.pw.destroyed) {
+      this.pw.toOverlay('party', { active: false });
+      if (text) this.toast(text);
+    }
+  }
+}
+
+function cleanChat(m) {
+  if (!m || typeof m !== 'object') return null;
+  const text = clampText(m.text, 500);
+  if (!text) return null;
+  return { from: clampText(m.from, 24) || '?', text, ts: num(m.ts) || now() };
+}
+
+function cleanState(m) {
+  return {
+    link: typeof m.link === 'string' ? m.link.slice(0, 2048) : null,
+    key: typeof m.key === 'string' ? m.key.slice(0, 2100) : null,
+    playing: !!m.playing,
+    waiting: Array.isArray(m.waiting) ? m.waiting.slice(0, 16).map((n) => clampText(n, 24)) : [],
+    t: num(m.t) || 0,
+    h: num(m.h) || now(),
+    rate: Math.min(Math.max(num(m.rate) || 1, 0.25), 3),
+    live: !!m.live,
+    ended: !!m.ended,
+  };
+}
+
+module.exports = { Party, parseInvite, savedName, REACTIONS, INVITE_PREFIX };

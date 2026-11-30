@@ -13,7 +13,7 @@
 // Controls that aren't a plain icon button supply mount(api) -> element and
 // update(element, ctx); `tick(element, api)` runs every frame while the UI is visible.
 //
-// ctx = { s: player state (a provider agent.js snapshot), w: window state, cfg, accounts, queue }
+// ctx = { s: player state (a provider agent.js snapshot), w: window state, cfg, accounts, queue, party }
 
 import { el, fmt, dragFraction } from './util.js';
 import { icon } from './icons.js';
@@ -232,6 +232,19 @@ export const controls = [
     },
   },
   {
+    // "Sam paused", for a few seconds after someone in the watch party does something.
+    id: 'party-note',
+    slot: 'left',
+    hideBelow: 520,
+    show: ({ party }) => !!(party && party.active && party.note && performance.now() - (party.noteAt || 0) < 6000),
+    mount() {
+      return el('span', 'party-note');
+    },
+    update(node, { party }) {
+      if (node.textContent !== party.note) node.textContent = party.note;
+    },
+  },
+  {
     id: 'live',
     slot: 'left',
     show: ({ s }) => !!s.isLive && !(s.ad && s.ad.showing),
@@ -266,7 +279,7 @@ export const controls = [
     // slider sets any speed from RATE_MIN to RATE_MAX in RATE_STEP steps, so is the wheel.
     id: 'speed',
     slot: 'right',
-    hideBelow: 620,
+    hideBelow: 680,
     show: (ctx) => hasVideo(ctx) && ctx.s.rates.length > 0 && !(ctx.s.ad && ctx.s.ad.showing),
     mount(api) {
       const root = el('div', 'speed');
@@ -305,6 +318,18 @@ export const controls = [
       const text = rateText(rate);
       if (root.firstChild.textContent !== text) root.firstChild.textContent = text;
       root.classList.toggle('is-normal', Math.abs(rate - 1) < 0.001);
+    },
+  },
+  {
+    id: 'party',
+    slot: 'right',
+    icon: 'party',
+    tip: ({ party }) => (party.connecting ? 'Watch party (connecting…)' : `Watch party (${party.members.length})`),
+    show: ({ party }) => !!(party && party.active),
+    active: () => true,
+    run: (api, element) => api.toggleParty(element),
+    update(button, { party }) {
+      button.dataset.count = String((party.members || []).length || '…');
     },
   },
   {

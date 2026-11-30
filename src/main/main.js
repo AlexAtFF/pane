@@ -26,6 +26,7 @@ const clip = require('./clipboard-watch');
 const accounts = require('./accounts');
 const adblock = require('./adblock');
 const priority = require('./priority');
+const party = require('./party');
 const history = require('./history');
 const providers = require('./providers');
 const { PlayerWindow } = require('./player-window');
@@ -90,6 +91,43 @@ const manager = {
 
   unregisterPlayerContents(wc) {
     this.players.delete(wc.id);
+  },
+
+  // ---- watch party (party.js) -------------------------------------------------------
+
+  /** Start a watch party in this window; it becomes the host. */
+  startParty(pw, name) {
+    const clean = this.rememberPartyName(name);
+    if (pw.party) pw.party.end(null);
+    pw.party = new party.Party(pw, { role: 'host', name: clean });
+  },
+
+  /** Join the party an invite points to, in this window. */
+  joinParty(pw, invite, name) {
+    const hostId = party.parseInvite(invite);
+    if (!hostId) return pw.toOverlay('toast', { kind: 'error', text: "That isn't a watch party invite" });
+    if (pw.party && pw.party.hostId === hostId) return pw.toOverlay('toast', { kind: 'info', text: "You're already in this watch party" });
+    const clean = this.rememberPartyName(name);
+    if (pw.party) pw.party.end(null);
+    pw.pendingInvite = null;
+    pw.party = new party.Party(pw, { role: 'guest', name: clean, hostId });
+    return undefined;
+  },
+
+  /** The name people see you as; kept in settings so it's asked only once. */
+  rememberPartyName(name) {
+    const clean = String(name || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 24) || party.savedName() || 'Guest';
+    if (clean !== party.savedName()) config.set('party', { ...(config.get().party || {}), name: clean });
+    return clean;
+  },
+
+  /** An invite arrived (pane:// link, link box): join with the saved name, or ask for one first. */
+  openInvite(pw, invite) {
+    if (party.savedName()) this.joinParty(pw, invite, party.savedName());
+    else {
+      pw.pendingInvite = invite;
+      pw.toOverlay('ui', { action: 'party-join', invite });
+    }
   },
 
   /** A pinned window gets the PC's attention ahead of whatever it is sitting on (priority.js). */
@@ -357,6 +395,15 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   // Launching Pane again (optionally with a link) opens another window in the running app.
   app.on('second-instance', (_event, argv) => {
+    const invite = argv.slice(1).find((a) => typeof a === 'string' && party.parseInvite(a) && /^pane:\/\/party\//i.test(a));
+    if (invite) {
+      const idle = [manager.activeWindow(), ...manager.windows].find((w) => w && !w.destroyed && !w.source && !w.party);
+      const target = idle || manager.create(null);
+      manager.openInvite(target, invite);
+      if (target.win.isMinimized()) target.win.restore();
+      target.win.focus();
+      return;
+    }
     const link = linkFromArgs(argv.slice(1));
     // A pane:// address with nothing playable in it (any web page can send one) does nothing.
     if (!link && argv.some((a) => typeof a === 'string' && a.toLowerCase().startsWith(`${LINK_SCHEME}:`))) return;

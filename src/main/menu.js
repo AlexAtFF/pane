@@ -31,6 +31,12 @@ function show(pw, manager) {
     { label: 'Clear queue', visible: pw.queue.length > 0, click: () => pw.clearQueue() },
     { label: 'New window', ...hint('Ctrl+N'), click: () => manager.create(null, { near: pw }) },
     { type: 'separator' },
+    { label: 'Start watch party…', visible: !pw.party, click: () => pw.toOverlay('ui', { action: 'party-start' }) },
+    { label: 'Join watch party…', visible: !pw.party, click: () => pw.toOverlay('ui', { action: 'party-join' }) },
+    { label: 'Copy party invite', visible: !!pw.party, click: () => require('./commands').commands['party:copy'](pw) },
+    { label: 'Party chat', visible: !!pw.party, click: () => pw.toOverlay('ui', { action: 'party-chat' }) },
+    { label: pw.party && pw.party.isHost ? 'End watch party' : 'Leave watch party', visible: !!pw.party, click: () => pw.party && pw.party.leave() },
+    { type: 'separator' },
     { label: 'Always on top', type: 'checkbox', checked: w.pinned, ...hint('T'), click: () => pw.togglePin() },
     { label: 'Full screen', type: 'checkbox', checked: w.fullscreen, ...hint('F'), click: () => pw.toggleFullScreen() },
     {

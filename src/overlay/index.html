@@ -69,6 +69,16 @@
       </div>
     </section>
 
+    <!-- Watch party (party.js): waiting note, floating reactions, chat bubbles, chat panel. -->
+    <div id="party-wait" aria-live="polite"></div>
+    <div id="party-floats" aria-hidden="true"></div>
+    <div id="party-bubbles"></div>
+    <aside id="party-chat" hidden>
+      <div class="pc-head"><span>Party chat</span><button class="btn" id="pc-close" type="button" tabindex="-1" data-tip="Close"></button></div>
+      <div class="pc-list"></div>
+      <input id="pc-input" type="text" maxlength="500" placeholder="Say something…" spellcheck="false" autocomplete="off" />
+    </aside>
+
     <div id="toasts"></div>
     <div id="popover" hidden></div>
     <div id="sheet" hidden><div class="sheet-card"></div></div>

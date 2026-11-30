@@ -110,6 +110,8 @@ class PlayerWindow {
     // Videos waiting to play in this window, oldest first: [{ source, title, thumb }]
     this.queue = [];
     this.endHandled = false;
+    this.party = null; // the watch party this window is in (party.js), if any
+    this.stateAt = 0; // when the last player state arrived
     this.loadTimer = null;
 
     const size = opts.bounds || opts.size || { width: cfg.window.width, height: cfg.window.height };
@@ -219,6 +221,7 @@ class PlayerWindow {
 
   dispose() {
     if (this.destroyed) return;
+    if (this.party) this.party.leave();
     this.destroyed = true;
     clearTimeout(this.loadTimer);
     for (const view of [this.page, this.chatView, this.overlay]) {
@@ -254,8 +257,11 @@ class PlayerWindow {
 
   // ---- loading a video --------------------------------------------------------
 
-  /** @returns {boolean} false if the text was not a link Pane can play */
-  load(input) {
+  /**
+   * @param {{fromParty?: boolean}} [opts] fromParty: the watch party asked for it (don't tell the party again)
+   * @returns {boolean} false if the text was not a link Pane can play
+   */
+  load(input, opts = {}) {
     const source = typeof input === 'string' ? providers.parse(input) : input;
     const provider = source && providers.get(source.provider);
     if (!provider) {
@@ -277,6 +283,7 @@ class PlayerWindow {
     this.loadTimer = setTimeout(() => this.checkLoaded(), 25000);
     const page = this.page;
     this.coverAd(false);
+    if (this.party && !opts.fromParty) this.party.localLoad(source);
     // The ad blocker has to be in place before the page starts loading.
     adblock.prepare(page.webContents).then(() => {
       if (this.destroyed || this.page !== page || this.source !== source) return;
@@ -308,6 +315,7 @@ class PlayerWindow {
   /** Stop what is playing and return this window to the start screen. */
   unload() {
     if (this.destroyed || !this.source) return;
+    if (this.party) this.party.leave(); // Back = leave the watch party (the host's Back ends it)
     // Remember where playback was before letting go of the page.
     this.hist.savedAt = 0;
     this.trackHistory(this.state);
@@ -402,9 +410,13 @@ class PlayerWindow {
     s.ad.covered = s.ad.showing && adblock.enabled();
     this.coverAd(s.ad.covered);
     this.state = { ...s, source: true, provider: this.provider.name, loading: !this.everReady && !s.error };
+    this.stateAt = Date.now();
     this.toOverlay('state', this.state);
     this.trackHistory(this.state);
-    if (s.ended && s.ready && !this.endHandled && this.queue.length) {
+    if (this.party) this.party.onState();
+    // In a watch party only the host moves the shared queue on.
+    const advances = !this.party || this.party.isHost;
+    if (advances && s.ended && s.ready && !this.endHandled && this.queue.length) {
       this.endHandled = true;
       this.hist.savedAt = 0; // the finished video's history entry is written before moving on
       this.trackHistory(this.state);
@@ -421,14 +433,26 @@ class PlayerWindow {
 
   sendQueue() {
     this.toOverlay('queue', this.queueState());
+    if (this.party && this.party.isHost) this.party.queueChanged();
+  }
+
+  /** In a watch party a guest's queue is the host's: changes go to the host. */
+  partyQueue(op, extra = {}) {
+    if (!this.party || this.party.isHost) return false;
+    this.party.queueOp({ op, ...extra });
+    return true;
   }
 
   /** Add a video to the end of this window's queue. With nothing playing, it plays now. */
-  enqueue(input) {
+  enqueue(input, opts = {}) {
     const source = typeof input === 'string' ? providers.parse(input) : input;
     if (!source || !providers.get(source.provider)) {
       this.toOverlay('toast', { kind: 'error', text: "That isn't a YouTube or Twitch link" });
       return false;
+    }
+    if (!opts.fromParty && this.partyQueue('add', { link: source.url })) {
+      this.toOverlay('toast', { kind: 'info', text: 'Added to the party queue' });
+      return true;
     }
     if (!this.source) return this.load(source);
     const provider = providers.get(source.provider);
@@ -454,6 +478,7 @@ class PlayerWindow {
   /** Play the next queued video (or the one at `index`) in this window. */
   playNext(index = 0) {
     if (this.destroyed || index < 0 || index >= this.queue.length) return false;
+    if (this.partyQueue(index === 0 ? 'next' : 'play', { index })) return true;
     const [entry] = this.queue.splice(index, 1);
     this.sendQueue();
     if (this.source) {
@@ -465,11 +490,13 @@ class PlayerWindow {
 
   dequeue(index) {
     if (index < 0 || index >= this.queue.length) return;
+    if (this.partyQueue('remove', { index })) return;
     this.queue.splice(index, 1);
     this.sendQueue();
   }
 
   clearQueue() {
+    if (this.partyQueue('clear')) return;
     this.queue = [];
     this.sendQueue();
   }
@@ -520,14 +547,16 @@ class PlayerWindow {
     } else if (name === 'setQuality') {
       this.quality = String(arg || 'auto');
     } else if (name === 'setRate') {
-      arg = clamp(Math.round(num(arg, 1) * 100) / 100, RATE_MIN, RATE_MAX);
-      this.rate = arg;
+      arg = clamp(Math.round(num(arg, 1) * 1000) / 1000, RATE_MIN, RATE_MAX);
+      if (!opts.transient) this.rate = arg; // transient: the watch party catching up, not the user's speed
     }
     if (opts.flash) {
       let icon = opts.flash;
       if (name === 'toggle') icon = this.state.paused ? 'play' : 'pause';
       this.toOverlay('flash', { icon });
     }
+    // In a watch party, play/pause/seek/speed are shared: the party runs them (party.js).
+    if (this.party && !opts.fromParty && this.party.localAction(name, arg)) return;
     const js = `window.__paneAgent && window.__paneAgent.cmd(${JSON.stringify(String(name))}, ${JSON.stringify(arg === undefined ? null : arg)});0`;
     this.page.webContents.executeJavaScript(js, true).catch(() => {});
   }

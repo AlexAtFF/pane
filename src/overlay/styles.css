@@ -1509,7 +1509,8 @@ body.dropping #drop {
 
 .speed-slider {
   position: relative;
-  width: 136px;
+  /* 272px (the owner's choice: as long as the volume bar), sharing the room with it on smaller windows */
+  width: clamp(100px, calc((100vw - 470px) / 2), 272px);
   height: 36px;
   margin: 0 4px 0 6px;
   cursor: pointer;
@@ -1563,7 +1564,7 @@ body.dropping #drop {
 
 /* The volume bar gives up room while the speed slider is out. */
 body:has([data-control='speed']:not([hidden])) .vol-slider {
-  width: clamp(64px, calc(100vw - 640px), 272px);
+  width: clamp(64px, calc((100vw - 470px) / 2), 272px);
 }
 
 /* ---- queue -------------------------------------------------------------------- */
@@ -1639,4 +1640,303 @@ body:has([data-control='speed']:not([hidden])) .vol-slider {
 .queue-remove svg {
   width: 16px;
   height: 16px;
+}
+
+/* ---- watch party (party.js) ------------------------------------------------------ */
+
+body.party-waiting:not(.is-empty):not(.has-error) #spinner {
+  opacity: 1;
+  animation-play-state: running;
+}
+
+#party-wait {
+  position: fixed;
+  left: 50%;
+  top: calc(50% + 34px);
+  z-index: 3;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.56);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  display: none;
+}
+
+body.party-waiting:not(.is-empty):not(.has-error) #party-wait {
+  display: block;
+}
+
+.party-note {
+  margin-left: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--fg);
+  font-size: 12px;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-control='party']::before {
+  content: attr(data-count);
+  position: absolute;
+  top: 3px;
+  right: 2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #3fcf8e;
+  color: #0b0b0f;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
+
+[data-control='party'].is-active::after {
+  display: none;
+}
+
+.party-member {
+  cursor: default;
+}
+
+.party-member:hover {
+  background: none;
+}
+
+.pm-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3fcf8e;
+}
+
+.pm-dot.stuck {
+  background: #f5c542;
+}
+
+.pm-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pm-tag {
+  color: var(--fg-faint);
+  font-size: 12px;
+}
+
+.party-reacts {
+  display: flex;
+  gap: 2px;
+  padding: 4px 6px;
+}
+
+.pr-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  font-size: 19px;
+  line-height: 34px;
+  text-align: center;
+  transition: background 0.12s ease, transform 0.12s ease;
+}
+
+.pr-btn:hover {
+  background: var(--hover);
+  transform: scale(1.12);
+}
+
+/* floating reactions */
+#party-floats {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.party-float {
+  position: absolute;
+  bottom: 70px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  animation: party-float 2.5s var(--ease) forwards;
+}
+
+.pf-emoji {
+  font-size: 40px;
+  line-height: 1;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5));
+}
+
+.pf-from {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.5);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+@keyframes party-float {
+  0% { opacity: 0; transform: translateY(20px) scale(0.6); }
+  12% { opacity: 1; transform: translateY(0) scale(1.1); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-46vh) scale(1); }
+}
+
+/* chat bubbles while the panel is closed */
+#party-bubbles {
+  position: fixed;
+  left: 14px;
+  bottom: 84px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: min(360px, 60vw);
+  pointer-events: none;
+}
+
+.pc-msg {
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.pc-from {
+  font-weight: 700;
+  margin-right: 6px;
+  color: #9fd3ff;
+}
+
+.pc-msg.me .pc-from {
+  color: #3fcf8e;
+}
+
+.pc-msg.bubble {
+  padding: 6px 11px;
+  border-radius: 12px;
+  background: rgba(15, 15, 18, 0.82);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: opacity 0.5s ease, transform 0.5s ease;
+  animation: toast-in 0.2s var(--ease);
+}
+
+.pc-msg.bubble.out {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+/* chat panel, over the right side of the picture */
+#party-chat {
+  position: fixed;
+  top: 52px;
+  right: 10px;
+  bottom: 70px;
+  z-index: 7;
+  width: min(300px, calc(100vw - 20px));
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: rgba(15, 15, 18, 0.86);
+  border: 1px solid var(--panel-border);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+}
+
+#party-chat[hidden] {
+  display: none;
+}
+
+.pc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 6px 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.pc-head .btn {
+  width: 28px;
+  height: 28px;
+}
+
+.pc-head .btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.pc-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+#pc-input {
+  margin: 8px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  outline: 0;
+  user-select: text;
+}
+
+#pc-input:focus {
+  border-color: var(--accent);
+}
+
+/* start / join box fields */
+.party-label {
+  display: block;
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.party-input {
+  display: block;
+  width: 100%;
+  height: 36px;
+  margin-top: 5px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font: inherit;
+  font-size: 13.5px;
+  outline: 0;
+  user-select: text;
+}
+
+.party-input:focus {
+  border-color: var(--accent);
 }

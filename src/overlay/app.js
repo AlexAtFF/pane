@@ -8,6 +8,7 @@ import { controls, RATE_MIN, RATE_MAX, RATE_STEP, rateText } from './controls.js
 import { keymap, comboOf, GLOBAL_LABELS } from './shortcuts.js';
 import { createHistory } from './history.js';
 import { createAccounts } from './accounts.js';
+import { createParty } from './party.js';
 
 const pane = window.pane;
 const body = document.body;
@@ -27,6 +28,7 @@ const ctx = {
   },
   accounts: {}, // provider name -> signed in?
   queue: [], // this window's queue: [{ title, thumb, provider }]
+  party: { active: false }, // watch party (src/main/party.js view())
   get historyOpen() {
     return body.classList.contains('history-open');
   },
@@ -149,6 +151,7 @@ const api = {
   },
 
   toggleQueue,
+  toggleParty,
 
   toggleCaptions() {
     const s = ctx.s;
@@ -520,6 +523,9 @@ function renderPopover() {
       const checked = s.qualityPref !== 'auto' && (q.key === s.qualityPref || q.key.split('|')[0] === s.qualityPref.split('|')[0]);
       rows.push(menuRow({ label: q.label, checked, onClick: choose('setQuality', q.key) }));
     }
+  } else if (menu.view === 'party') {
+    if (!ctx.party.active) return closePopover();
+    rows.push(...party.popoverRows(menuRow, closePopover));
   } else if (menu.view === 'queue') {
     rows.push(menuRow({ label: `Up next · ${ctx.queue.length}`, head: true, onClick: closePopover }));
     ctx.queue.forEach((q, index) => rows.push(queueRow(q, index)));
@@ -572,6 +578,14 @@ function queueRow(q, index) {
     closePopover();
   });
   return row;
+}
+
+function toggleParty(anchor) {
+  if (!popover.hidden && menu.view === 'party') return closePopover();
+  menu.view = 'party';
+  menu.anchor = anchor;
+  renderPopover();
+  wake();
 }
 
 function toggleQueue(anchor) {
@@ -848,6 +862,9 @@ $('#history-back').addEventListener('click', () => closePalette());
 
 const history = createHistory({ pane, ctx, onOpen: closePalette });
 const accounts = createAccounts({ pane, ctx, modal, toast: showToast });
+const party = createParty({ pane, ctx, modal, onChange: () => render() });
+$('#pc-close').append(icon('close'));
+let lastNote = null;
 
 window.addEventListener('resize', () => {
   renderControls();
@@ -880,6 +897,18 @@ pane.on('win', (w) => {
   ctx.w = w;
   render();
 });
+pane.on('party', (view) => {
+  const next = view || { active: false };
+  if (next.note && next.note !== lastNote) {
+    next.noteAt = performance.now();
+    setTimeout(render, 6100);
+  } else next.noteAt = ctx.party.noteAt;
+  lastNote = next.note || null;
+  party.set(next);
+  if (!popover.hidden && menu.view === 'party') renderPopover();
+});
+pane.on('party-chat', (m) => party.onChat(m));
+pane.on('party-react', (r) => party.onReact(r));
 pane.on('queue', (queue) => {
   ctx.queue = Array.isArray(queue) ? queue : [];
   if (!popover.hidden && menu.view === 'queue') {
@@ -901,11 +930,14 @@ pane.on('history', ({ provider }) => {
 });
 pane.on('flash', (f) => flash(f.icon, f.text));
 pane.on('toast', showToast);
-pane.on('ui', ({ action }) => {
+pane.on('ui', ({ action, invite }) => {
   if (action === 'palette') openPalette();
   else if (action === 'history') openPalette({ focusInput: false });
   else if (action === 'accounts') accounts.open();
   else if (action === 'shortcuts') toggleSheet(true);
+  else if (action === 'party-start') party.openBox('start');
+  else if (action === 'party-join') party.openBox('join', invite);
+  else if (action === 'party-chat') party.toggleChat(true);
 });
 
 async function boot() {
@@ -917,6 +949,8 @@ async function boot() {
     ctx.w = init.win;
     ctx.accounts = init.accounts || {};
     ctx.queue = init.queue || [];
+    party.set(init.party);
+    if (init.pendingInvite) party.openBox('join', init.pendingInvite);
     setState(init.state);
     history.setTab(init.historyTab, { remember: false });
   }

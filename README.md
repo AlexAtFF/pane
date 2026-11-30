@@ -13,6 +13,7 @@ Each window is frameless and locked to the video's shape, so there are no black 
 - Hover controls: back, new window, pin on top, play/pause and step buttons in the middle, seek bar, volume, captions, live chat panel, quality and speed, full screen.
 - Speed slider right on the bar: anything from 0.25x to 3x in 0.05 steps (1.05x if you like).
 - A video queue per window: Shift+Enter in the link box, the right-click menu or the browser extension adds to it, and the next video starts when one ends.
+- Watch parties: send a friend an invite and both Panes play the same video in step (play/pause, seeking, speed, the video and the queue are shared), with a chat panel, emoji reactions and a who's-here list.
 - Pin a window on top of a full-screen game; while pinned, Pane gets CPU and graphics priority so the video stays smooth.
 - Picks the highest available quality by default.
 - Drag the video to move the window (Windows Snap works); resize from any edge and the window keeps the video's shape.
