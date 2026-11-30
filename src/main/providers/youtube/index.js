@@ -26,6 +26,17 @@ module.exports = {
   /** Thumbnail for history. Null would mean "grab a frame from the player instead". */
   thumbnail: (state) => (ID.test(state.id || '') ? `https://i.ytimg.com/vi/${state.id}/mqdefault.jpg` : null),
 
+  /** Name for a queued video until its real title arrives (fetchTitle). */
+  queueLabel: (source) => (source.kind === 'channel-live' ? `${source.url.split('/').slice(-2, -1)[0] || 'Channel'} (live)` : 'YouTube video'),
+  /** The video's title from YouTube's public oEmbed endpoint. */
+  async fetchTitle(source, ses) {
+    if (!source.id) return null;
+    const res = await ses.fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watchUrl(source.id))}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return typeof data.title === 'string' ? data.title : null;
+  },
+
   messages: {
     missing: (source) => (source.kind === 'channel-live' ? "This channel isn't live right now." : "This link didn't open a video."),
     stalled: "This video isn't loading. It may be unavailable, or need you to sign in.",

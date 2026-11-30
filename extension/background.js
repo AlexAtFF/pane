@@ -49,7 +49,7 @@ function go(to) {
   location.href = to;
 }
 
-async function openInPane(tab, link, fromPage) {
+async function openInPane(tab, link, fromPage, action = 'open') {
   if (!tab || !link) return;
   let target = link;
   if (fromPage) {
@@ -60,21 +60,23 @@ async function openInPane(tab, link, fromPage) {
     } catch {}
   }
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: go, args: [address(target)] });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: go, args: [address(target, action)] });
   } catch {
-    chrome.tabs.update(tab.id, { url: address(target) }); // pages the extension may not script
+    chrome.tabs.update(tab.id, { url: address(target, action) }); // pages the extension may not script
   }
 }
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: 'link', title: 'Open in Pane', contexts: ['link'], targetUrlPatterns: VIDEO_LINKS });
+    chrome.contextMenus.create({ id: 'link-queue', title: 'Add to Pane queue', contexts: ['link'], targetUrlPatterns: VIDEO_LINKS });
     chrome.contextMenus.create({ id: 'page', title: 'Open in Pane', contexts: ['page', 'video'], documentUrlPatterns: VIDEO_PAGES });
   });
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === 'link') return openInPane(tab, playable(info.linkUrl), false);
+  if (info.menuItemId === 'link-queue') return openInPane(tab, playable(info.linkUrl), false, 'queue');
   // A video inside a link (a preview playing in a feed) means that link, not the page around it.
   const link = playable(info.linkUrl || '');
   return openInPane(tab, link || playable(info.pageUrl), !link);

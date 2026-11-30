@@ -51,8 +51,8 @@
     return u.href;
   }
 
-  /** What the installed Pane listens for (LINK_SCHEME in the app's main.js). */
-  const address = (link) => `pane://open?url=${encodeURIComponent(link)}`;
+  /** What the installed Pane listens for (LINK_SCHEME in the app's main.js). 'queue' adds to the queue. */
+  const address = (link, action = 'open') => `pane://${action === 'queue' ? 'queue' : 'open'}?url=${encodeURIComponent(link)}`;
 
   const api = { playable, withTime, stamp, address };
   globalThis.PaneLinks = api;

@@ -41,6 +41,11 @@ const commands = {
     else pw.load(source);
   },
   reload: (pw) => pw.reload(),
+  'queue:add': (pw, { input }) => pw.enqueue(String(input || '')),
+  'queue:next': (pw) => pw.playNext(0),
+  'queue:play': (pw, { index }) => pw.playNext(Number(index)),
+  'queue:remove': (pw, { index }) => pw.dequeue(Number(index)),
+  'queue:clear': (pw) => pw.clearQueue(),
   back: (pw) => pw.unload(),
   'chat:toggle': (pw) => pw.toggleChat(),
 
@@ -74,6 +79,7 @@ const queries = {
     config: publicConfig(),
     win: pw.winState(),
     state: pw.state,
+    queue: pw.queueState(),
     accounts: { ...manager.accounts },
     historyTab: manager.historyTab,
   }),

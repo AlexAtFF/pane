@@ -13,12 +13,25 @@
 // Controls that aren't a plain icon button supply mount(api) -> element and
 // update(element, ctx); `tick(element, api)` runs every frame while the UI is visible.
 //
-// ctx = { s: player state (a provider agent.js snapshot), w: window state, cfg, accounts }
+// ctx = { s: player state (a provider agent.js snapshot), w: window state, cfg, accounts, queue }
 
 import { el, fmt, dragFraction } from './util.js';
 import { icon } from './icons.js';
 
 const hasVideo = ({ s }) => !!s.source && !s.loading && !s.error;
+
+// Speed slider range (the main process enforces the same limits).
+export const RATE_MIN = 0.25;
+export const RATE_MAX = 3;
+export const RATE_STEP = 0.05;
+const fractionOf = (rate) => (Math.min(Math.max(rate, RATE_MIN), RATE_MAX) - RATE_MIN) / (RATE_MAX - RATE_MIN);
+/** Slider position to speed: whole 0.05 steps, and a little pull towards 1x so it is easy to find. */
+function rateAt(f) {
+  const raw = RATE_MIN + f * (RATE_MAX - RATE_MIN);
+  if (Math.abs(raw - 1) < 0.035) return 1;
+  return Math.round(raw / RATE_STEP) * RATE_STEP;
+}
+export const rateText = (rate) => `${Number((rate || 1).toFixed(2))}×`;
 // Live Twitch can't be rewound, and an ad can't be skipped by seeking.
 const canStep = ({ s }) => !!s.ready && !(s.ad && s.ad.showing) && !(s.isLive && !(s.seekEnd > s.seekStart));
 
@@ -149,6 +162,15 @@ export const controls = [
     run: (api) => api.togglePlay(false),
   },
   {
+    id: 'next',
+    slot: 'left',
+    icon: 'next',
+    tip: ({ queue }) => `Next in queue (${queue.length})`,
+    key: 'Shift+N',
+    show: ({ s, queue }) => !!s.source && queue.length > 0,
+    run: (api) => api.send('queue:next'),
+  },
+  {
     id: 'volume',
     slot: 'left',
     mount(api) {
@@ -239,6 +261,64 @@ export const controls = [
   },
 
   // ---- bottom right -----------------------------------------------------------
+  {
+    // Speed, always out on the bar: the number is the speed (click it for 1x), the
+    // slider sets any speed from RATE_MIN to RATE_MAX in RATE_STEP steps, so is the wheel.
+    id: 'speed',
+    slot: 'right',
+    hideBelow: 620,
+    show: (ctx) => hasVideo(ctx) && ctx.s.rates.length > 0 && !(ctx.s.ad && ctx.s.ad.showing),
+    mount(api) {
+      const root = el('div', 'speed');
+      const value = el('button', 'speed-value');
+      value.type = 'button';
+      value.tabIndex = -1;
+      value.dataset.tip = 'Normal speed';
+      value.addEventListener('click', () => api.setRate(1));
+      const slider = el('div', 'speed-slider');
+      slider.dataset.tip = 'Speed';
+      slider.dataset.key = '< >';
+      const track = el('div', 'speed-track');
+      track.append(el('div', 'speed-one'), el('div', 'speed-fill'));
+      slider.append(track, el('div', 'speed-thumb'));
+      dragFraction(slider, {
+        start: () => api.hold(true),
+        move: (f) => api.setRate(rateAt(f)),
+        end: () => api.hold(false),
+      });
+      slider.addEventListener(
+        'wheel',
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          api.setRate((api.ctx.s.rate || 1) + (e.deltaY < 0 ? RATE_STEP : -RATE_STEP));
+        },
+        { passive: false },
+      );
+      root.append(value, slider);
+      root.style.setProperty('--one', String(fractionOf(1)));
+      return root;
+    },
+    update(root, { s }) {
+      const rate = s.rate || 1;
+      root.style.setProperty('--rate', String(fractionOf(rate)));
+      const text = rateText(rate);
+      if (root.firstChild.textContent !== text) root.firstChild.textContent = text;
+      root.classList.toggle('is-normal', Math.abs(rate - 1) < 0.001);
+    },
+  },
+  {
+    id: 'queue',
+    slot: 'right',
+    icon: 'queue',
+    tip: ({ queue }) => `Queue (${queue.length})`,
+    show: ({ s, queue }) => !!s.source && queue.length > 0,
+    hideBelow: 300,
+    run: (api, element) => api.toggleQueue(element),
+    update(button, { queue }) {
+      button.dataset.count = String(queue.length);
+    },
+  },
   {
     id: 'captions',
     slot: 'right',

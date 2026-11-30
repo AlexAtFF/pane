@@ -4,7 +4,7 @@
 
 import { $, el, fmt, clamp, throttle, dragFraction } from './util.js';
 import { icon } from './icons.js';
-import { controls } from './controls.js';
+import { controls, RATE_MIN, RATE_MAX, RATE_STEP, rateText } from './controls.js';
 import { keymap, comboOf, GLOBAL_LABELS } from './shortcuts.js';
 import { createHistory } from './history.js';
 import { createAccounts } from './accounts.js';
@@ -26,6 +26,7 @@ const ctx = {
     providers: [], // [{name, label, domain, canSignInHere}]
   },
   accounts: {}, // provider name -> signed in?
+  queue: [], // this window's queue: [{ title, thumb, provider }]
   get historyOpen() {
     return body.classList.contains('history-open');
   },
@@ -67,6 +68,7 @@ const canSeek = () => !!ctx.s.source && !!ctx.s.ready && !ctx.s.ad.showing;
 // ---- actions available to controls and shortcuts ------------------------------------
 
 const sendVolume = throttle((v) => pane.send('player', { name: 'setVolume', arg: v }), 50);
+const sendRate = throttle((r) => pane.send('player', { name: 'setRate', arg: r }), 60);
 const sendSeek = throttle((t) => pane.send('player', { name: 'seek', arg: t }), 140);
 
 const api = {
@@ -127,16 +129,26 @@ const api = {
     api.player('seekFraction', f);
   },
 
+  /** Any speed from RATE_MIN to RATE_MAX (the slider, the wheel, the keys, the speed number). */
+  setRate(r) {
+    const s = ctx.s;
+    if (!s.source || !s.rates.length) return;
+    const rate = clamp(Math.round(r / RATE_STEP) * RATE_STEP, RATE_MIN, RATE_MAX);
+    ctx.s.rate = Number(rate.toFixed(2));
+    sendRate(ctx.s.rate);
+    renderControls();
+    return ctx.s.rate;
+  },
+
+  /** < and >: one 0.05 step slower or faster. */
   stepRate(direction) {
     const s = ctx.s;
-    if (!canSeek() || s.isLive) return;
-    const rates = (s.rates.length ? s.rates : [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]).slice().sort((a, b) => a - b);
-    let i = rates.findIndex((r) => r >= (s.rate || 1) - 0.001);
-    if (i < 0) i = rates.length - 1;
-    const next = rates[clamp(i + direction, 0, rates.length - 1)];
-    api.player('setRate', next);
-    flash('speed', `${next}×`);
+    if (!canSeek() || !s.rates.length) return;
+    const next = api.setRate((s.rate || 1) + direction * RATE_STEP);
+    if (next) flash('speed', rateText(next));
   },
+
+  toggleQueue,
 
   toggleCaptions() {
     const s = ctx.s;
@@ -488,7 +500,7 @@ function qualityText(s) {
   return chosen ? chosen.label : s.qualityLabel || 'Auto';
 }
 
-const speedText = (rate) => (Math.abs((rate || 1) - 1) < 0.001 ? 'Normal' : `${rate}×`);
+const speedText = (rate) => (Math.abs((rate || 1) - 1) < 0.001 ? 'Normal' : rateText(rate));
 
 function renderPopover() {
   const s = ctx.s;
@@ -508,6 +520,10 @@ function renderPopover() {
       const checked = s.qualityPref !== 'auto' && (q.key === s.qualityPref || q.key.split('|')[0] === s.qualityPref.split('|')[0]);
       rows.push(menuRow({ label: q.label, checked, onClick: choose('setQuality', q.key) }));
     }
+  } else if (menu.view === 'queue') {
+    rows.push(menuRow({ label: `Up next · ${ctx.queue.length}`, head: true, onClick: closePopover }));
+    ctx.queue.forEach((q, index) => rows.push(queueRow(q, index)));
+    rows.push(menuRow({ label: 'Clear queue', onClick: () => { pane.send('queue:clear'); closePopover(); } }));
   } else if (menu.view === 'speed') {
     rows.push(menuRow({ label: 'Speed', head: true, onClick: show('root') }));
     const rates = s.rates.length ? s.rates : [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -527,6 +543,43 @@ function renderPopover() {
   popover.style.right = `${Math.max(8, right)}px`;
   popover.style.bottom = `${bottom}px`;
   popover.scrollTop = scroll;
+}
+
+/** One queued video: click plays it now, the cross takes it out. */
+function queueRow(q, index) {
+  const row = el('div', 'menu-row queue-row');
+  const thumb = el('div', 'queue-thumb');
+  if (q.thumb) {
+    const img = el('img');
+    img.src = q.thumb;
+    img.alt = '';
+    thumb.append(img);
+  } else thumb.append(icon('play'));
+  const label = el('span', 'queue-title', q.title || 'Video');
+  label.title = q.title || '';
+  const remove = el('button', 'btn queue-remove');
+  remove.type = 'button';
+  remove.tabIndex = -1;
+  remove.dataset.tip = 'Remove';
+  remove.append(icon('close'));
+  remove.addEventListener('click', (e) => {
+    e.stopPropagation();
+    pane.send('queue:remove', { index });
+  });
+  row.append(el('span', 'queue-index', String(index + 1)), thumb, label, remove);
+  row.addEventListener('click', () => {
+    pane.send('queue:play', { index });
+    closePopover();
+  });
+  return row;
+}
+
+function toggleQueue(anchor) {
+  if (!popover.hidden && menu.view === 'queue') return closePopover();
+  menu.view = 'queue';
+  menu.anchor = anchor;
+  renderPopover();
+  wake();
 }
 
 function toggleSettings(anchor) {
@@ -590,10 +643,12 @@ function closePalette() {
   return true;
 }
 
-function submitLink(newWindow) {
+/** Enter plays here, Shift+Enter adds to this window's queue, Ctrl+Enter opens a new window. */
+function submitLink(how) {
   const input = linkInput.value.trim();
   if (!input) return;
-  pane.send('open', { input, newWindow });
+  if (how === 'queue') pane.send('queue:add', { input });
+  else pane.send('open', { input, newWindow: how === 'window' });
   linkInput.value = '';
   field.classList.remove('has-value');
   closePalette();
@@ -603,13 +658,13 @@ linkInput.addEventListener('input', () => field.classList.toggle('has-value', !!
 linkInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
-    submitLink(e.shiftKey);
+    submitLink(e.ctrlKey ? 'window' : e.shiftKey ? 'queue' : 'here');
   } else if (e.key === 'Escape') {
     e.preventDefault();
     if (!closePalette()) linkInput.blur();
   }
 });
-$('#go').addEventListener('click', (e) => submitLink(e.shiftKey));
+$('#go').addEventListener('click', (e) => submitLink(e.ctrlKey ? 'window' : e.shiftKey ? 'queue' : 'here'));
 $('#start').addEventListener('pointerdown', (e) => {
   if (e.target.id === 'start') closePalette(); // clicked the dimmed backdrop
 });
@@ -825,6 +880,14 @@ pane.on('win', (w) => {
   ctx.w = w;
   render();
 });
+pane.on('queue', (queue) => {
+  ctx.queue = Array.isArray(queue) ? queue : [];
+  if (!popover.hidden && menu.view === 'queue') {
+    if (ctx.queue.length) renderPopover();
+    else closePopover();
+  }
+  render();
+});
 pane.on('config', (cfg) => {
   ctx.cfg = cfg;
 });
@@ -853,6 +916,7 @@ async function boot() {
     ctx.cfg = init.config;
     ctx.w = init.win;
     ctx.accounts = init.accounts || {};
+    ctx.queue = init.queue || [];
     setState(init.state);
     history.setTab(init.historyTab, { remember: false });
   }

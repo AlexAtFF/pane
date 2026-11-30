@@ -28,7 +28,7 @@
     if (window.__paneAgent) return;
 
     // What this window wants, regardless of what the site remembers from elsewhere.
-    const desired = { volume: null, muted: null, quality: 'auto', blockAds: false };
+    const desired = { volume: null, muted: null, quality: 'auto', blockAds: false, rate: 1 };
     let boundVideo = null;
     let pushTimer = null;
     let lastPush = 0;
@@ -64,6 +64,11 @@
       boundVideo = v;
       for (const name of EVENTS) v.addEventListener(name, schedule);
       v.addEventListener('loadedmetadata', applyAudio);
+      v.addEventListener('loadedmetadata', () => {
+        try {
+          applyRate();
+        } catch {}
+      });
       if (adapter.onBind) adapter.onBind(v);
       applyAudio();
     }
@@ -78,10 +83,18 @@
     }
     window.addEventListener('resize', fit);
 
+    // The window's speed holds for every video it plays; sites reset it on each new video.
+    function applyRate() {
+      const v = adapter.video();
+      if (!v || !v.readyState || !adapter.commands.setRate) return;
+      if (Math.abs(v.playbackRate - desired.rate) > 0.001) adapter.commands.setRate(desired.rate);
+    }
+
     function housekeeping() {
       try {
         bind();
         fit();
+        applyRate();
         if (adapter.tick) adapter.tick();
       } catch {}
       schedule();
@@ -98,6 +111,16 @@
         applyAudio();
       },
     };
+    // setRate is the provider's, but the wish is kept here so it survives new videos.
+    if (adapter.commands.setRate) {
+      const siteSetRate = adapter.commands.setRate;
+      adapter.commands.setRate = (r) => {
+        const rate = Number(r);
+        if (!Number.isFinite(rate) || rate <= 0) return;
+        desired.rate = rate;
+        siteSetRate(rate);
+      };
+    }
 
     window.__paneAgent = {
       push,
@@ -114,6 +137,7 @@
         if (typeof opts.muted === 'boolean') desired.muted = opts.muted;
         if (typeof opts.quality === 'string') desired.quality = opts.quality;
         if (typeof opts.blockAds === 'boolean') desired.blockAds = opts.blockAds;
+        if (typeof opts.rate === 'number' && opts.rate > 0) desired.rate = opts.rate;
         applyAudio();
       },
     };

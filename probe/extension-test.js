@@ -46,6 +46,7 @@ for (const link of no) assert.strictEqual(playable(link), null, `extension shoul
 
 assert.strictEqual(stamp(3723), '1h2m3s');
 assert.strictEqual(address('https://youtu.be/dQw4w9WgXcQ?t=10'), 'pane://open?url=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ%3Ft%3D10');
+assert.strictEqual(address('https://youtu.be/dQw4w9WgXcQ', 'queue'), 'pane://queue?url=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ');
 assert.strictEqual(withTime('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 3), 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
 assert.ok(parse(withTime('https://www.youtube.com/watch?v=dQw4w9WgXcQ', 754.2)).url.includes('t=754s'));
 assert.ok(parse(withTime('https://www.twitch.tv/videos/2921546465', 3723)).url.includes('time=1h2m3s'));

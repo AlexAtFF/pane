@@ -135,6 +135,7 @@
     const ask = (how) => () => chrome.runtime.sendMessage({ type: 'pane:open-link', how, url: link });
     const rows = [
       { label: 'Open in Pane', first: true, run: () => (location.href = address(link)) },
+      { label: 'Add to Pane queue', run: () => (location.href = address(link, 'queue')) },
       null,
       { label: 'Open link in new tab', run: ask('tab') },
       { label: 'Open link in new window', run: ask('window') },

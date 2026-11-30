@@ -39,6 +39,9 @@ const DEFAULTS = {
     resume: true, // opening a recording from history continues where you left it
     maxPerSite: 400,
   },
+  // While a window is pinned ("keep on top"), run Pane ahead of other apps so the video stays
+  // smooth over a game: 'high', 'above-normal', or 'normal' to leave priorities alone.
+  pinnedPriority: 'high',
   blockAds: true, // skip the sites' ads (also in the right-click menu); see src/main/adblock.js
   clipboardWatch: true, // offer to play YouTube and Twitch links you copy
   // Hotkeys that work even when Pane is not focused. They act on the window you

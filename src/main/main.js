@@ -25,6 +25,7 @@ const hotkeys = require('./hotkeys');
 const clip = require('./clipboard-watch');
 const accounts = require('./accounts');
 const adblock = require('./adblock');
+const priority = require('./priority');
 const history = require('./history');
 const providers = require('./providers');
 const { PlayerWindow } = require('./player-window');
@@ -46,6 +47,8 @@ function unwrap(arg) {
   }
 }
 const linkFromArgs = (argv) => argv.map((a) => providers.parse(unwrap(a))).find(Boolean) || null;
+// pane://queue?url=<link> (the extension's "Add to Pane queue") adds instead of playing.
+const wantsQueue = (argv) => argv.some((a) => typeof a === 'string' && /^pane:\/\/queue\b/i.test(a));
 
 const manager = {
   windows: new Set(),
@@ -89,12 +92,18 @@ const manager = {
     this.players.delete(wc.id);
   },
 
+  /** A pinned window gets the PC's attention ahead of whatever it is sitting on (priority.js). */
+  refreshPriority() {
+    priority.set([...this.windows].some((pw) => !pw.destroyed && pw.win.isAlwaysOnTop()));
+  },
+
   remove(pw) {
     this.windows.delete(pw);
     for (const map of [this.overlays, this.players]) {
       for (const [id, owner] of map) if (owner === pw) map.delete(id);
     }
     if (this.active === pw) this.active = [...this.windows].pop() || null;
+    this.refreshPriority();
   },
 
   setActive(pw) {
@@ -319,6 +328,7 @@ function applyConfig(cfg) {
     for (const pw of manager.windows) if (pw.source) pw.reload({ keepTime: true });
   }
   blockingAds = blocking;
+  manager.refreshPriority();
   hotkeys.register(manager, cfg);
   if (cfg.clipboardWatch) clip.start((link) => manager.offerCopiedLink(link));
   else clip.stop();
@@ -350,6 +360,15 @@ if (!app.requestSingleInstanceLock()) {
     const link = linkFromArgs(argv.slice(1));
     // A pane:// address with nothing playable in it (any web page can send one) does nothing.
     if (!link && argv.some((a) => typeof a === 'string' && a.toLowerCase().startsWith(`${LINK_SCHEME}:`))) return;
+    if (wantsQueue(argv)) {
+      // Into the queue of the window you used last that is playing something; nothing is
+      // focused, so the browser stays in front. With nothing playing anywhere it just plays.
+      const playing = [manager.activeWindow(), ...[...manager.windows].reverse()].find((w) => w && !w.destroyed && w.source);
+      if (playing) {
+        playing.enqueue(link);
+        return;
+      }
+    }
     // A link goes to a window that is sitting on the start screen, if there is one.
     const idle = link ? [manager.activeWindow(), ...manager.windows].find((w) => w && !w.destroyed && !w.source) : null;
     if (idle) idle.load(link);

@@ -29,6 +29,9 @@ const num = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallb
 const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 
 const KINDS = ['video', 'live', 'channel', 'clip'];
+// Playback speed the slider and keys allow.
+const RATE_MIN = 0.25;
+const RATE_MAX = 3;
 
 // Development probes (PANE_PROBE) keep their windows off-screen and never take focus,
 // so they can run while the PC is in use. PANE_PROBE_SHOW=1 puts them on screen again.
@@ -103,6 +106,10 @@ class PlayerWindow {
     this.chatWidth = clamp(num(cfg.chat.width, 340), 240, 640);
     this.audio = { volume: clamp(num(cfg.playback.startVolume, 1), 0, 1), muted: !!cfg.playback.startMuted };
     this.quality = cfg.playback.quality || 'auto';
+    this.rate = 1; // playback speed; kept for every video this window plays
+    // Videos waiting to play in this window, oldest first: [{ source, title, thumb }]
+    this.queue = [];
+    this.endHandled = false;
     this.loadTimer = null;
 
     const size = opts.bounds || opts.size || { width: cfg.window.width, height: cfg.window.height };
@@ -166,6 +173,7 @@ class PlayerWindow {
       win.on(event, () => {
         this.layout();
         this.sendWinState();
+        this.manager.refreshPriority();
       });
     }
     win.on('enter-full-screen', () => {
@@ -260,6 +268,7 @@ class PlayerWindow {
     this.everReady = false;
     this.accepting = false; // ignore reports from the page we are leaving
     this.stalled = null;
+    this.endHandled = false;
     this.closeChat();
     this.ensurePage();
     this.state = { source: true, loading: true, provider: provider.name };
@@ -363,7 +372,7 @@ class PlayerWindow {
       const provider = this.provider;
       if (!provider) return;
       wc.insertCSS(provider.css, { cssOrigin: 'user' }).catch(() => {});
-      const setup = JSON.stringify({ ...this.audio, quality: this.quality, blockAds: adblock.enabled() });
+      const setup = JSON.stringify({ ...this.audio, quality: this.quality, rate: this.rate, blockAds: adblock.enabled() });
       const script = `${providers.agentCore};${provider.agent};window.__paneAgent && window.__paneAgent.configure(${setup});0`;
       wc.executeJavaScript(script, true).catch(() => {});
     });
@@ -395,6 +404,74 @@ class PlayerWindow {
     this.state = { ...s, source: true, provider: this.provider.name, loading: !this.everReady && !s.error };
     this.toOverlay('state', this.state);
     this.trackHistory(this.state);
+    if (s.ended && s.ready && !this.endHandled && this.queue.length) {
+      this.endHandled = true;
+      this.hist.savedAt = 0; // the finished video's history entry is written before moving on
+      this.trackHistory(this.state);
+      this.playNext();
+    }
+  }
+
+  // ---- queue ------------------------------------------------------------------
+
+  /** What the overlay shows of the queue. */
+  queueState() {
+    return this.queue.map((q) => ({ title: q.title, thumb: q.thumb, provider: q.source.provider }));
+  }
+
+  sendQueue() {
+    this.toOverlay('queue', this.queueState());
+  }
+
+  /** Add a video to the end of this window's queue. With nothing playing, it plays now. */
+  enqueue(input) {
+    const source = typeof input === 'string' ? providers.parse(input) : input;
+    if (!source || !providers.get(source.provider)) {
+      this.toOverlay('toast', { kind: 'error', text: "That isn't a YouTube or Twitch link" });
+      return false;
+    }
+    if (!this.source) return this.load(source);
+    const provider = providers.get(source.provider);
+    const entry = { source, title: provider.queueLabel(source), thumb: provider.thumbnail({ id: source.id }) || null };
+    this.queue.push(entry);
+    this.sendQueue();
+    this.toOverlay('toast', { kind: 'info', text: `Added to queue · ${this.queue.length} waiting` });
+    // A better name for it, when the site will say (YouTube's public oEmbed; no sign-in needed).
+    if (provider.fetchTitle) {
+      provider
+        .fetchTitle(source, getSession())
+        .then((title) => {
+          if (title && this.queue.includes(entry)) {
+            entry.title = title.slice(0, 200);
+            this.sendQueue();
+          }
+        })
+        .catch(() => {});
+    }
+    return true;
+  }
+
+  /** Play the next queued video (or the one at `index`) in this window. */
+  playNext(index = 0) {
+    if (this.destroyed || index < 0 || index >= this.queue.length) return false;
+    const [entry] = this.queue.splice(index, 1);
+    this.sendQueue();
+    if (this.source) {
+      this.hist.savedAt = 0;
+      this.trackHistory(this.state);
+    }
+    return this.load(entry.source);
+  }
+
+  dequeue(index) {
+    if (index < 0 || index >= this.queue.length) return;
+    this.queue.splice(index, 1);
+    this.sendQueue();
+  }
+
+  clearQueue() {
+    this.queue = [];
+    this.sendQueue();
   }
 
   /** Keep this window's entry in the watch history fresh (position, title, thumbnail). */
@@ -442,6 +519,9 @@ class PlayerWindow {
       this.audio.muted = !!arg;
     } else if (name === 'setQuality') {
       this.quality = String(arg || 'auto');
+    } else if (name === 'setRate') {
+      arg = clamp(Math.round(num(arg, 1) * 100) / 100, RATE_MIN, RATE_MAX);
+      this.rate = arg;
     }
     if (opts.flash) {
       let icon = opts.flash;
@@ -559,8 +639,13 @@ class PlayerWindow {
 
   togglePin() {
     const next = !this.win.isAlwaysOnTop();
-    this.win.setAlwaysOnTop(next, 'floating');
+    // 'screen-saver', not Electron's default level: the default keeps the window just BELOW
+    // the taskbar and puts it back there every time it is clicked. While another app is
+    // full screen Windows drops the taskbar behind that app, so a click on a pinned Pane
+    // sent it behind the full-screen app too. This level is plain "on top of everything".
+    this.win.setAlwaysOnTop(next, 'screen-saver');
     this.sendWinState();
+    this.manager.refreshPriority();
     return next;
   }
 

@@ -133,7 +133,7 @@ window.__paneAgentStart &&
         }
       }
       s.rate = call('getPlaybackRate') || 1;
-      s.rates = s.isLive ? [] : [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+      s.rates = s.isLive ? [] : [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
       s.volume = call('getVolume');
       s.muted = !!call('isMuted');
 
@@ -190,7 +190,12 @@ window.__paneAgentStart &&
         const duration = call('getDuration');
         if (Number.isFinite(duration)) seekTo(duration * Math.min(Math.max(f, 0), 0.999));
       },
-      setRate: (r) => call('setPlaybackRate', r),
+      setRate(r) {
+        if (call('getDuration') === Infinity) return; // live: always real time
+        call('setPlaybackRate', r);
+        const v = video();
+        if (v && Math.abs(v.playbackRate - r) > 0.001) v.playbackRate = r;
+      },
       setQuality,
       toggleCaptions() {},
       goLive: () => call('play'),

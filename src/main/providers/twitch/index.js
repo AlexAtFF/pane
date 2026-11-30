@@ -42,6 +42,14 @@ module.exports = {
   // Twitch has no stable thumbnail address for a channel or broadcast, so history uses a frame from the player.
   thumbnail: () => null,
 
+  /** Name for a queued item (Twitch has no public title lookup without an API key). */
+  queueLabel(source) {
+    const [kind, value] = split(source.id);
+    if (kind === 'channel') return `${value} (Twitch)`;
+    if (kind === 'video') return `Twitch broadcast ${value}`;
+    return 'Twitch clip';
+  },
+
   messages: {
     missing: (source) => (source.kind === 'channel' ? "This channel didn't load. Check the name in the link." : "This link didn't open a video."),
     stalled: "This isn't loading. The channel may be offline, or the video may need you to sign in.",

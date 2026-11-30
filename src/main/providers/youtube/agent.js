@@ -473,10 +473,11 @@ window.__paneAgentStart &&
         seekTo(v.duration * Math.min(Math.max(f, 0), 0.999));
       },
       setRate(r) {
-        if (call('setPlaybackRate', r) === undefined) {
-          const v = video();
-          if (v) v.playbackRate = r;
-        }
+        // YouTube's own call only knows the speeds in its menu (up to 2x); the <video>
+        // element takes any speed, and the player keeps it.
+        call('setPlaybackRate', Math.min(Math.max(r, 0.25), 2));
+        const v = video();
+        if (v && Math.abs(v.playbackRate - r) > 0.001) v.playbackRate = r;
       },
       setQuality,
       toggleCaptions() {
