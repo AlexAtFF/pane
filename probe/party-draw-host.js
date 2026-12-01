@@ -143,7 +143,7 @@ module.exports = async ({ app, manager }) => {
     await D.inSide(pw, `document.querySelectorAll('#dd .dd-row')[0].click()`);
 
     // ---- colour: double-click the square, pick in the picker ----
-    await D.inSide(pw, `document.querySelector('#tb-colour').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await D.inSide(pw, `document.querySelector('#tb-colour').click()`);
     await sleep(200);
     const pickerOpen = await D.inSide(pw, `!document.querySelector('#cpick').hidden`);
     await D.inSide(pw, `(() => { const f = document.querySelector('#cp-hex'); f.focus(); f.value = '#00c8ff'; f.dispatchEvent(new Event('input')); return 0; })()`);
@@ -169,7 +169,7 @@ module.exports = async ({ app, manager }) => {
     await sleep(200);
     await D.composite(pw, 'toolbar-fade');
     await D.inSide(pw, `document.querySelector('#tb-fade').click()`);
-    await D.inSide(pw, `document.querySelector('#tb-colour').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await D.inSide(pw, `document.querySelector('#tb-colour').click()`);
     await sleep(200);
     await D.composite(pw, 'toolbar-colour');
     await D.inSide(pw, `document.querySelector('#cp-done').click()`);

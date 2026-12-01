@@ -270,7 +270,7 @@ function openDrop(button, build) {
   // under the button, kept inside the panel
   const r = button.getBoundingClientRect();
   const box = dd.parentElement.getBoundingClientRect();
-  dd.style.left = `${Math.max(0, Math.min(r.left - box.left, box.width - dd.offsetWidth))}px`;
+  dd.style.left = `${Math.max(6, Math.min(r.left - box.left, box.width - dd.offsetWidth - 6))}px`;
   dd.style.top = `${r.bottom - box.top + 4}px`;
 }
 
@@ -310,7 +310,7 @@ function sizeMenu() {
   slider.max = '1000';
   slider.value = String(sizeToSlider(tool.size));
   const show = (s) => {
-    const px = Math.max(2, Math.min(40, Math.round(s * 250))); // how it roughly looks on a 250 px-high picture
+    const px = Math.max(2, Math.min(54, Math.round(s * 340))); // how it roughly looks on a 340 px-high picture
     dot.style.width = dot.style.height = `${px}px`;
   };
   show(tool.size);
@@ -322,7 +322,7 @@ function sizeMenu() {
     clearTimeout(timer);
     timer = setTimeout(() => setTool({ size: s, on: true }), 60);
   });
-  wrap.append(el('span', 'dd-tiny', 'Thin'), slider, el('span', 'dd-tiny', 'Huge'), preview);
+  wrap.append(slider, preview);
   return [wrap];
 }
 
@@ -355,7 +355,7 @@ function renderTool() {
   if (ddFor === 'tb-fade') dd.replaceChildren(...fadeMenu());
 }
 
-// ---- colour picker (double-click the colour square) ----------------------------------------
+// ---- colour picker (click the colour square) ----------------------------------------
 
 const cpick = $('#cpick');
 const sv = $('.cp-sv');
@@ -463,7 +463,7 @@ $('#tb-tool').addEventListener('click', (e) => openDrop(e.currentTarget, toolMen
 $('#tb-size').addEventListener('click', (e) => openDrop(e.currentTarget, sizeMenu));
 $('#tb-fade .tb-icon').append(icon('fade'));
 $('#tb-fade').addEventListener('click', (e) => openDrop(e.currentTarget, fadeMenu));
-$('#tb-colour').addEventListener('dblclick', openColour);
+$('#tb-colour').addEventListener('click', () => (cpick.hidden ? openColour() : closeColour()));
 $('#cp-done').addEventListener('click', closeColour);
 for (const c of COLORS) {
   const q = el('button', 'cp-q');

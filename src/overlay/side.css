@@ -424,7 +424,7 @@ body.erasing #tb-tool.on {
   display: none;
 }
 
-/* the colour: one square; double-click opens the picker */
+/* the colour: one square; a click opens the picker */
 .colour {
   width: 26px;
   height: 26px;
@@ -501,16 +501,11 @@ body.erasing #tb-tool.on {
 }
 
 .dd-size {
-  width: 260px;
+  width: 262px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 6px;
-}
-
-.dd-tiny {
-  color: var(--fg-faint);
-  font-size: 11px;
+  gap: 12px;
+  padding: 6px 4px 6px 8px;
 }
 
 .dd-slider {
@@ -519,8 +514,8 @@ body.erasing #tb-tool.on {
 }
 
 .dd-size-preview {
-  width: 42px;
-  height: 42px;
+  width: 60px;
+  height: 60px;
   flex: none;
   display: grid;
   place-items: center;

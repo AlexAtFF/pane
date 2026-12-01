@@ -31,8 +31,8 @@ const ICONS = {
   marker: `<path d="M9.5 13.5 15.6 5.4a1.6 1.6 0 0 1 2.3-.3l1 .8a1.6 1.6 0 0 1 .3 2.3l-6.1 8.1"/><path d="M9.5 13.5l3.6 2.8-2 2.2-3.8-.4 2.2-4.6z"/><path d="M4.5 20h6"/>`,
   eraser: `<path d="M8.6 19.5h10.9"/><path d="M4.9 14.6 13.8 5.7a1.8 1.8 0 0 1 2.5 0l3 3a1.8 1.8 0 0 1 0 2.5l-8.3 8.3H8.6l-3.7-3.7a.86.86 0 0 1 0-1.2z"/><path d="M9.4 10.1l5.5 5.5"/>`,
   smile: `<circle cx="12" cy="12" r="8.5"/><path d="M8.6 14.2a4.2 4.2 0 0 0 6.8 0"/><circle fill="currentColor" stroke="none" cx="9.3" cy="10" r="1.1"/><circle fill="currentColor" stroke="none" cx="14.7" cy="10" r="1.1"/>`,
-  // three dots rising left to right, from faint to solid
-  fade: `<circle ${F} cx="5.5" cy="17.5" r="2.4" opacity="0.1"/><circle ${F} cx="12" cy="12" r="2.4" opacity="0.5"/><circle ${F} cx="18.5" cy="6.5" r="2.4"/>`,
+  // one line rising left to right, from faint (10%) to solid
+  fade: `<defs><linearGradient id="pane-fade" gradientUnits="userSpaceOnUse" x1="4.5" y1="18.5" x2="19.5" y2="5.5"><stop offset="0" stop-color="currentColor" stop-opacity="0.1"/><stop offset="1" stop-color="currentColor" stop-opacity="1"/></linearGradient></defs><path d="M4.5 18.5 19.5 5.5" stroke="url(#pane-fade)" stroke-width="2.6"/>`,
   lock: `<rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>`,
   undo: `<path d="M9 7.5 5 11.5l4 4"/><path d="M5.5 11.5h8.2a4.8 4.8 0 0 1 0 9.6H11"/>`,
   trash: `<path d="M5 7h14M10 4.5h4M7 7l.8 11.2a1.6 1.6 0 0 0 1.6 1.5h5.2a1.6 1.6 0 0 0 1.6-1.5L17 7"/>`,
