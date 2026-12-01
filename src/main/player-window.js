@@ -519,7 +519,8 @@ class PlayerWindow {
       },
     });
     this.page.setBackgroundColor('#000000');
-    this.win.contentView.addChildView(this.page, 0); // underneath the overlay
+    // just underneath the overlay (the side panels sit lower still, behind the video)
+    this.win.contentView.addChildView(this.page, Math.max(0, this.win.contentView.children.indexOf(this.overlay)));
     const wc = this.page.webContents;
     this.manager.registerPlayerContents(wc, this);
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -772,9 +773,30 @@ class PlayerWindow {
     const area = { x: 0, y: 0, width: vw, height: Math.max(1, height) };
     if (this.page) this.page.setBounds(area);
     this.overlay.setBounds(area);
-    const sideW = this.sideView && (this.sideOpen || this.slide) ? this.sideWidth : 0;
-    if (this.sideView) this.sideView.setBounds({ x: vw, y: 0, width: Math.max(0, Math.min(sideW, width - vw)), height });
-    if (this.chatView) this.chatView.setBounds({ x: vw + (this.sideOpen ? this.sideWidth : 0), y: 0, width: this.chatWidth, height });
+    // The panels always keep their full width (so nothing in them reflows). While one slides,
+    // the part not yet uncovered is pushed left, under the video, which sits above the panels:
+    // it looks like the panel was tucked behind the video and slides out from there.
+    const sliding = this.slide ? this.slide.panel : null;
+    const sideOn = !!this.sideView && (this.sideOpen || sliding === 'side');
+    const chatOn = !!this.chatView;
+    const full = (sideOn ? this.sideWidth : 0) + (chatOn ? this.chatWidth : 0);
+    let hidden = Math.max(0, full - cw); // how much of the panels is still behind the video
+    let x = vw;
+    const place = (view, w, slidingThis) => {
+      const tuck = slidingThis || !sliding ? Math.min(w, hidden) : 0;
+      hidden -= tuck;
+      view.setBounds({ x: x - tuck, y: 0, width: w, height });
+      x += w - tuck;
+    };
+    // the one sliding takes the tuck first, so the other stays put
+    if (sideOn && sliding === 'side') place(this.sideView, this.sideWidth, true);
+    else if (sideOn && !(chatOn && sliding === 'chat')) place(this.sideView, this.sideWidth, false);
+    else if (sideOn) {
+      this.sideView.setBounds({ x, y: 0, width: this.sideWidth, height });
+      x += this.sideWidth;
+    }
+    if (chatOn) place(this.chatView, this.chatWidth, sliding === 'chat');
+    if (this.sideView && !sideOn) this.sideView.setBounds({ x: vw - this.sideWidth, y: 0, width: this.sideWidth, height });
   }
 
   applyAspectLock() {
@@ -869,6 +891,14 @@ class PlayerWindow {
   openChat() {
     const url = this.provider ? this.provider.chatUrl(this.state) : null;
     if (this.destroyed || this.chatOpen || !url) return;
+    if (this.chatView) {
+      // still sliding away from a close: drop it now
+      try {
+        this.win.contentView.removeChildView(this.chatView);
+        this.chatView.webContents.close();
+      } catch {}
+      this.chatView = null;
+    }
     const pattern = this.provider.chatPattern;
     const view = new WebContentsView({
       webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true },
@@ -891,25 +921,27 @@ class PlayerWindow {
     this.chatView = view;
     this.chatUrl = url;
     this.chatOpen = true;
-    this.win.contentView.addChildView(view);
-    this.fitPanels();
+    this.win.contentView.addChildView(view, 0); // behind the video: it slides out from under it
+    this.fitPanels(null, 'chat');
     this.sendWinState();
   }
 
   closeChat() {
     if (!this.chatOpen) return;
     const view = this.chatView;
-    const cw = this.chatWidth;
     this.chatOpen = false;
-    this.chatView = null;
     this.chatUrl = null;
     if (this.destroyed) return;
-    try {
-      this.win.contentView.removeChildView(view);
-      view.webContents.close();
-    } catch {}
-    void cw;
-    this.fitPanels();
+    // It slides back behind the video first (still laid out while chatView is set), then goes.
+    this.fitPanels(() => {
+      if (this.chatOpen || this.chatView !== view) return;
+      this.chatView = null;
+      try {
+        this.win.contentView.removeChildView(view);
+        view.webContents.close();
+      } catch {}
+      this.layout();
+    }, 'chat');
     this.sendWinState();
     this.overlay.webContents.focus();
   }
@@ -921,7 +953,7 @@ class PlayerWindow {
    * exactly where it is and the size it is (unless the screen runs out: then the window moves
    * left / the video gets smaller, as little as needed). Animated: the panel slides out.
    */
-  fitPanels(done) {
+  fitPanels(done, panel = 'side') {
     const win = this.win;
     if (this.slide) {
       clearInterval(this.slide.timer);
@@ -975,7 +1007,7 @@ class PlayerWindow {
     const pxTo = pixelSlide ? basePx || px.width + Math.round((total - from.shown) * scale) : 0;
     const started = Date.now();
     // The picture keeps the width it has now for the whole slide (see layout()).
-    const slide = { videoW: Math.max(1, win.getContentBounds().width - from.shown) };
+    const slide = { videoW: Math.max(1, win.getContentBounds().width - from.shown), panel };
     let pixels = pixelSlide;
     const step = () => {
       if (this.destroyed || this.slide !== slide) return;
@@ -1025,11 +1057,8 @@ class PlayerWindow {
     wc.loadFile(SIDE_HTML);
     this.sideView = view;
     this.manager.overlays.set(wc.id, this); // its commands are handled like the overlay's
-    // Below the live chat view (if any), so a slide uncovers it from behind the video's edge.
-    const kids = this.win.contentView.children;
-    const at = this.chatView ? kids.indexOf(this.chatView) : -1;
-    if (at >= 0) this.win.contentView.addChildView(view, at);
-    else this.win.contentView.addChildView(view);
+    // At the very bottom, behind the video (and the live chat): it slides out from under them.
+    this.win.contentView.addChildView(view, 0);
   }
 
   /** The party is over: close the panel and drop its page. */
