@@ -1910,6 +1910,7 @@ body.party-waiting:not(.is-empty):not(.has-error) #party-wait {
 }
 
 .pc-msg {
+  white-space: pre-wrap; /* keep Shift+Enter line breaks */
   font-size: 13px;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -2067,10 +2068,61 @@ body.rate-held #hold-rate {
   transform: translate(-50%, 0);
 }
 
-.hold-arrows svg {
+.hold-arrows svg,
+.hold-lock svg {
   width: 18px;
   height: 18px;
   display: block;
+}
+
+.hold-value {
+  min-width: 42px;
+  text-align: right;
+}
+
+.hold-lock {
+  display: none;
+}
+
+.hold-hint {
+  margin-left: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg-faint);
+}
+
+/* dragged far enough right: letting go now locks the speed */
+body.rate-lock-ready #hold-rate,
+body.rate-locked #hold-rate {
+  background: rgba(125, 176, 255, 0.85);
+  color: #0b1220;
+}
+
+body.rate-lock-ready .hold-lock,
+body.rate-locked .hold-lock {
+  display: block;
+}
+
+body.rate-lock-ready .hold-arrows,
+body.rate-locked .hold-arrows {
+  display: none;
+}
+
+body.rate-lock-ready .hold-hint::after {
+  content: ' · let go';
+}
+
+body.rate-locked .hold-hint {
+  color: rgba(11, 18, 32, 0.7);
+}
+
+body.rate-locked .hold-hint {
+  font-size: 0;
+}
+
+body.rate-locked .hold-hint::before {
+  content: 'Locked · click to unlock';
+  font-size: 11.5px;
 }
 
 body.rate-held #surface {
@@ -2091,6 +2143,32 @@ body.rate-held #surface {
 body.drawing #draw {
   pointer-events: auto;
   cursor: crosshair;
+}
+
+body.erasing #draw {
+  cursor: none;
+}
+
+/* the brush under the mouse, at its real size */
+#draw-cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  border-radius: 50%;
+  border: 1.5px solid var(--pen, #ff4d4d);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  opacity: 0;
+}
+
+body.drawing #draw-cursor.show {
+  opacity: 1;
+}
+
+body.erasing #draw-cursor {
+  border-color: #fff;
+  background: rgba(255, 255, 255, 0.12);
 }
 
 #draw-hint {

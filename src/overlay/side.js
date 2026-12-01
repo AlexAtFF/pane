@@ -5,16 +5,87 @@
 
 import { $, el } from './util.js';
 import { icon } from './icons.js';
-import { COLORS } from './draw.js';
+import { COLORS, SIZE_MIN, SIZE_MAX, FADES } from './draw.js';
+import { EMOJI_GROUPS } from './emoji-data.js';
 
 let party = { active: false };
-let tool = { on: false, color: 0 };
+let tool = { on: false, color: COLORS[0], size: 0.005, kind: 'pen', fade: 0 };
 const list = $('.chat-list');
 const say = $('#say');
 
+// ---- members (double-click your own name to change it) ----------------------------------
+
+let editing = false;
+
+function renameField(current, done) {
+  const field = el('input', 'rename');
+  field.type = 'text';
+  field.maxLength = 24;
+  field.value = current;
+  field.spellcheck = false;
+  let finished = false;
+  const finish = (save) => {
+    if (finished) return;
+    finished = true;
+    editing = false;
+    const name = field.value.trim();
+    if (save && name && name !== current) pane.send('party:rename', { name });
+    done();
+  };
+  field.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      finish(true);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      finish(false);
+    }
+  });
+  field.addEventListener('blur', () => finish(true));
+  return field;
+}
+
+function startRename(nameNode, current) {
+  if (editing) return;
+  editing = true;
+  const field = renameField(current, () => renderMembers());
+  nameNode.replaceWith(field);
+  field.focus();
+  field.select();
+}
+
+function renderMembers() {
+  if (editing) return; // don't pull the box away while a name is being typed
+  const box = $('.members');
+  const members = party.members || [];
+  $('.count').textContent = party.connecting ? 'connecting…' : String(members.length);
+  box.replaceChildren(
+    ...members.map((m) => {
+      const row = el('div', `member${m.me ? ' me' : ''}`);
+      const name = el('span', 'name', m.name);
+      if (m.me) {
+        name.title = 'Double-click to change your name';
+        name.addEventListener('dblclick', () => startRename(name, m.name));
+      }
+      row.append(el('span', `dot${m.stuck ? ' stuck' : ''}`), name);
+      const tags = [m.me ? 'you' : '', m.host ? 'host' : '', m.stuck ? 'loading…' : ''].filter(Boolean).join(' · ');
+      if (tags) row.append(el('span', 'tag', tags));
+      return row;
+    }),
+  );
+  if (party.waitingFor && party.waitingFor.length) box.append(el('div', 'waiting', `Waiting for ${party.waitingFor.join(', ')}…`));
+}
+
+// ---- chat --------------------------------------------------------------------------------
+
 function chatLine(m) {
   const line = el('div', `msg${m.me ? ' me' : ''}`);
-  line.append(el('span', 'from', m.from), el('span', 'text', m.text));
+  const from = el('span', 'from', m.from);
+  if (m.me) {
+    from.title = 'Double-click to change your name';
+    from.addEventListener('dblclick', () => startRename(from, m.from));
+  }
+  line.append(from, el('span', 'text', m.text));
   return line;
 }
 
@@ -29,40 +100,352 @@ function renderChat() {
   list.scrollTop = list.scrollHeight;
 }
 
-function renderMembers() {
-  const box = $('.members');
-  const members = party.members || [];
-  $('.count').textContent = party.connecting ? 'connecting…' : String(members.length);
-  box.replaceChildren(
-    ...members.map((m) => {
-      const row = el('div', 'member');
-      row.append(el('span', `dot${m.stuck ? ' stuck' : ''}`), el('span', 'name', m.name));
-      const tags = [m.me ? 'you' : '', m.host ? 'host' : '', m.stuck ? 'loading…' : ''].filter(Boolean).join(' · ');
-      if (tags) row.append(el('span', 'tag', tags));
-      return row;
-    }),
-  );
-  if (party.waitingFor && party.waitingFor.length) box.append(el('div', 'waiting', `Waiting for ${party.waitingFor.join(', ')}…`));
+/** The box grows with what is typed (Shift+Enter = new line), up to a few lines. */
+function fitSay() {
+  say.style.height = 'auto';
+  say.style.height = `${Math.min(say.scrollHeight + 2, 120)}px`;
+}
+say.addEventListener('input', fitSay);
+
+say.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    // Enter sends; Shift+Enter falls through and the box adds a new line.
+    e.preventDefault();
+    const text = say.value.trim();
+    if (text) pane.send('party:chat', { text });
+    say.value = '';
+    fitSay();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    say.blur();
+  }
+});
+
+/** Put text where the caret is in the message box. */
+function insertAtCaret(text) {
+  const start = say.selectionStart ?? say.value.length;
+  const end = say.selectionEnd ?? say.value.length;
+  say.value = say.value.slice(0, start) + text + say.value.slice(end);
+  const at = start + text.length;
+  say.focus();
+  say.setSelectionRange(at, at);
+  fitSay();
+}
+
+// ---- reactions and the emoji picker -------------------------------------------------------
+
+function emojiButton(emoji, className, onClick, title) {
+  const b = el('button', className, emoji);
+  b.type = 'button';
+  b.tabIndex = -1;
+  if (title) b.title = title;
+  b.addEventListener('click', onClick);
+  return b;
 }
 
 function renderReacts() {
-  const box = $('.reacts');
-  if (box.childElementCount === (party.reactions || []).length) return;
-  box.replaceChildren(
-    ...(party.reactions || []).map((emoji) => {
-      const b = el('button', 'react', emoji);
-      b.type = 'button';
-      b.tabIndex = -1;
-      b.addEventListener('click', () => pane.send('party:react', { emoji }));
-      return b;
-    }),
+  const quick = $('.quick');
+  const emojis = party.reactions || [];
+  if (quick.dataset.set === emojis.join(' ')) return;
+  quick.dataset.set = emojis.join(' ');
+  quick.replaceChildren(...emojis.map((emoji) => emojiButton(emoji, 'react', () => pane.send('party:react', { emoji }))));
+}
+
+const picker = $('#picker');
+const pkBody = $('.pk-body');
+const pkTabs = $('.pk-tabs');
+const pkSearch = $('#pk-search');
+let pickerMode = 'react'; // 'react': an emoji is sent as a reaction; 'chat': it goes into the message
+let built = false;
+
+function pick(emoji) {
+  if (pickerMode === 'react') pane.send('party:react', { emoji });
+  else {
+    insertAtCaret(emoji);
+    pane.send('party:emoji-used', { emoji });
+    closePicker();
+  }
+}
+
+function section(title, emojis, id) {
+  const sec = el('section', 'pk-group');
+  if (id) sec.dataset.group = id;
+  sec.append(el('div', 'pk-title', title));
+  const grid = el('div', 'pk-grid');
+  for (const [emoji, name] of emojis) grid.append(emojiButton(emoji, 'pk-emoji', () => pick(emoji), name));
+  sec.append(grid);
+  return sec;
+}
+
+function buildPicker() {
+  built = true;
+  const recent = el('button', 'pk-tab', '🕘');
+  recent.type = 'button';
+  recent.tabIndex = -1;
+  recent.title = 'Recently used';
+  recent.addEventListener('click', () => pkBody.querySelector('[data-group="recent"]')?.scrollIntoView({ block: 'start' }));
+  pkTabs.append(recent);
+  EMOJI_GROUPS.forEach((g, i) => {
+    const tab = el('button', 'pk-tab', g.icon);
+    tab.type = 'button';
+    tab.tabIndex = -1;
+    tab.title = g.name;
+    tab.addEventListener('click', () => {
+      pkSearch.value = '';
+      renderPicker();
+      pkBody.querySelector(`[data-group="${i}"]`)?.scrollIntoView({ block: 'start' });
+    });
+    pkTabs.append(tab);
+  });
+}
+
+function renderPicker() {
+  const q = pkSearch.value.trim().toLowerCase();
+  if (q) {
+    const found = EMOJI_GROUPS.flatMap((g) => g.list).filter(([, name]) => name.includes(q));
+    pkBody.replaceChildren(found.length ? section(`“${pkSearch.value.trim()}”`, found) : el('p', 'pk-none', 'No emoji found'));
+    return;
+  }
+  const recent = (party.recentEmoji || []).map((e) => [e, 'recent']);
+  pkBody.replaceChildren(
+    ...(recent.length ? [section('Recently used', recent, 'recent')] : []),
+    ...EMOJI_GROUPS.map((g, i) => section(g.name, g.list, String(i))),
   );
 }
 
+function openPicker(mode) {
+  if (!picker.hidden && pickerMode === mode) return closePicker();
+  pickerMode = mode;
+  if (!built) buildPicker();
+  pkSearch.value = '';
+  renderPicker();
+  picker.hidden = false;
+  picker.dataset.mode = mode;
+  pkBody.scrollTop = 0;
+  pkSearch.focus();
+}
+
+function closePicker() {
+  picker.hidden = true;
+}
+
+pkSearch.addEventListener('input', renderPicker);
+pkSearch.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closePicker();
+  } else if (e.key === 'Enter') {
+    const first = pkBody.querySelector('.pk-emoji');
+    if (first) first.click();
+  }
+});
+
+// ---- drawing tools: tool / size / fade drop-downs, colour square ----------------------------
+
+const TOOL_NAMES = { pen: 'Pen', marker: 'Highlighter', eraser: 'Eraser' };
+const dd = $('#dd');
+let ddFor = null; // which button's drop-down is open
+
+const setTool = (change) => pane.send('draw:tool', { ...tool, ...change });
+
+// The size slider is logarithmic: a hairline at the left, a huge brush at the right.
+const sizeToSlider = (s) => Math.round((Math.log(s / SIZE_MIN) / Math.log(SIZE_MAX / SIZE_MIN)) * 1000);
+const sliderToSize = (v) => Math.round(SIZE_MIN * (SIZE_MAX / SIZE_MIN) ** (v / 1000) * 100000) / 100000;
+/** A size as the dot on the button shows it: 3 px to 22 px. */
+const dotPx = (s) => Math.round(3 + (sizeToSlider(s) / 1000) * 19);
+
+function closeDrop() {
+  dd.hidden = true;
+  ddFor = null;
+  for (const b of document.querySelectorAll('.tb-btn')) b.classList.remove('open');
+}
+
+function openDrop(button, build) {
+  if (ddFor === button.id) return closeDrop();
+  closeDrop();
+  ddFor = button.id;
+  button.classList.add('open');
+  dd.replaceChildren(...build());
+  dd.hidden = false;
+  // under the button, kept inside the panel
+  const r = button.getBoundingClientRect();
+  const box = dd.parentElement.getBoundingClientRect();
+  dd.style.left = `${Math.max(0, Math.min(r.left - box.left, box.width - dd.offsetWidth))}px`;
+  dd.style.top = `${r.bottom - box.top + 4}px`;
+}
+
+function ddRow(iconName, label, on, onClick, extra) {
+  const row = el('button', `dd-row${on ? ' on' : ''}`);
+  row.type = 'button';
+  row.tabIndex = -1;
+  if (iconName) row.append(icon(iconName));
+  row.append(el('span', 'dd-label', label));
+  if (extra) row.append(el('span', 'dd-extra', extra));
+  row.addEventListener('click', onClick);
+  return row;
+}
+
+function toolMenu() {
+  const rows = ['pen', 'marker', 'eraser'].map((kind) =>
+    ddRow(kind, TOOL_NAMES[kind], tool.on && tool.kind === kind, () => {
+      setTool({ on: true, kind });
+      closeDrop();
+    }),
+  );
+  if (tool.on) rows.push(ddRow('close', 'Stop drawing', false, () => {
+    setTool({ on: false });
+    closeDrop();
+  }, 'Esc'));
+  return rows;
+}
+
+function sizeMenu() {
+  const wrap = el('div', 'dd-size');
+  const preview = el('span', 'dd-size-preview');
+  const dot = el('i');
+  preview.append(dot);
+  const slider = el('input', 'dd-slider');
+  slider.type = 'range';
+  slider.min = '0';
+  slider.max = '1000';
+  slider.value = String(sizeToSlider(tool.size));
+  const show = (s) => {
+    const px = Math.max(2, Math.min(40, Math.round(s * 250))); // how it roughly looks on a 250 px-high picture
+    dot.style.width = dot.style.height = `${px}px`;
+  };
+  show(tool.size);
+  let timer = 0;
+  slider.addEventListener('input', () => {
+    const s = sliderToSize(Number(slider.value));
+    show(s);
+    $('.size-dot i').style.setProperty('--d', `${dotPx(s)}px`);
+    clearTimeout(timer);
+    timer = setTimeout(() => setTool({ size: s, on: true }), 60);
+  });
+  wrap.append(el('span', 'dd-tiny', 'Thin'), slider, el('span', 'dd-tiny', 'Huge'), preview);
+  return [wrap];
+}
+
+function fadeMenu() {
+  const rows = [ddRow(null, 'Lines stay', !tool.fade, () => {
+    setTool({ fade: 0 });
+    closeDrop();
+  })];
+  for (const s of FADES) {
+    rows.push(ddRow(null, `Fade after ${s} s`, tool.fade === s, () => {
+      setTool({ fade: s, on: true, kind: tool.kind === 'eraser' ? 'pen' : tool.kind });
+      closeDrop();
+    }));
+  }
+  return rows;
+}
+
 function renderTool() {
-  $('#pen').classList.toggle('on', tool.on);
-  document.body.style.setProperty('--pen', COLORS[tool.color] || COLORS[0]);
-  for (const [i, s] of [...document.querySelectorAll('.swatch')].entries()) s.classList.toggle('on', i === tool.color);
+  document.body.style.setProperty('--pen', tool.color);
+  const toolBtn = $('#tb-tool');
+  toolBtn.classList.toggle('on', !!tool.on);
+  $('#tb-tool .tb-icon').replaceChildren(icon(tool.kind));
+  toolBtn.title = tool.on ? `${TOOL_NAMES[tool.kind]} (click for the others, Esc to stop)` : 'Pen, highlighter or eraser';
+  $('.size-dot i').style.setProperty('--d', `${dotPx(tool.size)}px`);
+  $('#tb-fade').classList.toggle('on', !!tool.fade);
+  $('.fade-secs').textContent = tool.fade ? `${tool.fade}s` : '';
+  $('#tb-colour').style.setProperty('--c', tool.color);
+  document.body.classList.toggle('erasing', tool.kind === 'eraser');
+  if (ddFor === 'tb-tool') dd.replaceChildren(...toolMenu());
+  if (ddFor === 'tb-fade') dd.replaceChildren(...fadeMenu());
+}
+
+// ---- colour picker (double-click the colour square) ----------------------------------------
+
+const cpick = $('#cpick');
+const sv = $('.cp-sv');
+const hueBar = $('.cp-hue');
+const hexField = $('#cp-hex');
+let hsv = { h: 0, s: 1, v: 1 };
+
+function hexToHsv(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = ((n >> 16) & 255) / 255;
+  const g = ((n >> 8) & 255) / 255;
+  const b = (n & 255) / 255;
+  const max = Math.max(r, g, b);
+  const d = max - Math.min(r, g, b);
+  let h = 0;
+  if (d) h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { h: (h * 60 + 360) % 360, s: max ? d / max : 0, v: max };
+}
+
+function hsvToHex({ h, s, v }) {
+  const f = (k) => {
+    const x = (k + h / 60) % 6;
+    return Math.round((v - v * s * Math.max(0, Math.min(x, 4 - x, 1))) * 255);
+  };
+  return `#${[f(5), f(3), f(1)].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+}
+
+let colourTimer = 0;
+function showColour(send) {
+  const hex = hsvToHex(hsv);
+  sv.style.setProperty('--hue', `hsl(${hsv.h} 100% 50%)`);
+  $('.cp-sv-knob').style.left = `${hsv.s * 100}%`;
+  $('.cp-sv-knob').style.top = `${(1 - hsv.v) * 100}%`;
+  $('.cp-hue-knob').style.left = `${(hsv.h / 360) * 100}%`;
+  $('.cp-preview').style.background = hex;
+  if (document.activeElement !== hexField) hexField.value = hex;
+  $('#tb-colour').style.setProperty('--c', hex);
+  if (send) {
+    clearTimeout(colourTimer);
+    colourTimer = setTimeout(() => setTool({ color: hex, on: true, kind: tool.kind === 'eraser' ? 'pen' : tool.kind }), 50);
+  }
+}
+
+function dragOn(target, apply) {
+  target.addEventListener('pointerdown', (e) => {
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {}
+    apply(e);
+    const move = (ev) => apply(ev);
+    const up = () => {
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', up);
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', up);
+  });
+}
+const frac = (e, box, axis) => {
+  const r = box.getBoundingClientRect();
+  return axis === 'x' ? Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) : Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+};
+dragOn(sv, (e) => {
+  hsv = { ...hsv, s: frac(e, sv, 'x'), v: 1 - frac(e, sv, 'y') };
+  showColour(true);
+});
+dragOn(hueBar, (e) => {
+  hsv = { ...hsv, h: frac(e, hueBar, 'x') * 359.9 };
+  showColour(true);
+});
+hexField.addEventListener('input', () => {
+  const v = hexField.value.trim().replace(/^#?/, '#');
+  if (/^#[0-9a-f]{6}$/i.test(v)) {
+    hsv = hexToHsv(v);
+    showColour(true);
+  }
+});
+hexField.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === 'Escape') closeColour();
+});
+
+function openColour() {
+  closeDrop();
+  hsv = hexToHsv(tool.color);
+  showColour(false);
+  cpick.style.top = `${Math.round($('#tb-colour').getBoundingClientRect().bottom + 8)}px`;
+  cpick.hidden = false;
+}
+function closeColour() {
+  cpick.hidden = true;
 }
 
 function render() {
@@ -76,42 +459,56 @@ function render() {
 
 $('#close').append(icon('chevron'));
 $('#close').addEventListener('click', () => pane.send('side:toggle', { open: false }));
-$('#pen').append(icon('pen'));
-$('#pen').addEventListener('click', () => pane.send('draw:tool', { on: !tool.on }));
+$('#tb-tool').addEventListener('click', (e) => openDrop(e.currentTarget, toolMenu));
+$('#tb-size').addEventListener('click', (e) => openDrop(e.currentTarget, sizeMenu));
+$('#tb-fade .tb-icon').append(icon('fade'));
+$('#tb-fade').addEventListener('click', (e) => openDrop(e.currentTarget, fadeMenu));
+$('#tb-colour').addEventListener('dblclick', openColour);
+$('#cp-done').addEventListener('click', closeColour);
+for (const c of COLORS) {
+  const q = el('button', 'cp-q');
+  q.type = 'button';
+  q.tabIndex = -1;
+  q.style.setProperty('--c', c);
+  q.addEventListener('click', () => {
+    hsv = hexToHsv(c);
+    showColour(true);
+  });
+  $('.cp-quick').append(q);
+}
+for (const b of document.querySelectorAll('.caret')) b.append(icon('chevron'));
+// A click anywhere else closes a drop-down / the colour picker.
+document.addEventListener('pointerdown', (e) => {
+  if (!dd.hidden && !e.target.closest('#dd, .tb-btn')) closeDrop();
+  if (!cpick.hidden && !e.target.closest('#cpick, #tb-colour')) closeColour();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeDrop();
+    closeColour();
+  }
+});
 $('#undo').append(icon('undo'));
 $('#undo').addEventListener('click', () => pane.send('draw:undo'));
 $('#clear').append(icon('trash'));
 $('#clear').addEventListener('click', () => pane.send('draw', { op: 'clear' }));
-const swatches = $('.swatches');
-COLORS.forEach((color, i) => {
-  const s = el('button', 'swatch');
-  s.type = 'button';
-  s.tabIndex = -1;
-  s.title = 'Pen colour';
-  s.style.setProperty('--c', color);
-  s.addEventListener('click', () => pane.send('draw:tool', { on: true, color: i }));
-  swatches.append(s);
-});
+$('#more-emoji').append(icon('plus'));
+$('#more-emoji').addEventListener('click', () => openPicker('react'));
+$('#say-emoji').append(icon('smile'));
+$('#say-emoji').addEventListener('click', () => openPicker('chat'));
+$('#pk-close').append(icon('close'));
+$('#pk-close').addEventListener('click', closePicker);
 $('#invite').addEventListener('click', () => pane.send('party:copy'));
 $('#leave').addEventListener('click', () => pane.send('party:leave'));
 
-say.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
-    e.preventDefault();
-    const text = say.value.trim();
-    if (text) pane.send('party:chat', { text });
-    say.value = '';
-  } else if (e.key === 'Escape') {
-    e.preventDefault();
-    say.blur();
-  }
-});
-
 // ---- from the main process ------------------------------------------------------------
 
+const chatKey = (chat) => (chat || []).map((m) => `${m.from}\u0001${m.ts}`).join('\u0002');
+
 pane.on('party', (view) => {
-  const chatChanged = !party.chat || !view.chat || view.chat.length !== party.chat.length;
-  party = view && view.active ? view : { active: false };
+  const next = view && view.active ? view : { active: false };
+  const chatChanged = chatKey(next.chat) !== chatKey(party.chat); // new messages, or someone renamed
+  party = next;
   render();
   if (chatChanged) renderChat();
 });
@@ -123,7 +520,7 @@ pane.on('party-chat', (m) => {
   if (stick || m.me) list.scrollTop = list.scrollHeight;
 });
 pane.on('draw-tool', (t) => {
-  tool = t || { on: false, color: 0 };
+  tool = { ...tool, ...(t || {}) };
   renderTool();
 });
 
@@ -131,7 +528,7 @@ pane.on('draw-tool', (t) => {
   const init = await pane.ask('side:init');
   if (init) {
     party = init.party && init.party.active ? init.party : { active: false };
-    tool = init.drawTool || tool;
+    tool = { ...tool, ...(init.drawTool || {}) };
   }
   render();
   renderChat();

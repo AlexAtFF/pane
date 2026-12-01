@@ -25,10 +25,17 @@ module.exports = async ({ app, manager }) => {
     const before = D.geometry(pw);
     log('before party', before);
 
+    // Watch the window in screen pixels while the panel slides out: only the width may change.
+    const drag = require('../src/main/native-drag');
+    const frames = [];
+    const watch = setInterval(() => frames.push(drag.pixelRect(pw.win)), 4);
     manager.startParty(pw, 'Host');
     await sleep(80);
     log('mid-slide', D.geometry(pw));
     await sleep(400);
+    clearInterval(watch);
+    const uniq = (k) => [...new Set(frames.filter(Boolean).map((f) => f[k]))];
+    log('slide in pixels', { frames: frames.length, x: uniq('x'), y: uniq('y'), height: uniq('height'), widths: uniq('width').length });
     const opened = D.geometry(pw);
     log('panel open', opened, {
       videoSame: opened.video.w === before.video.w && opened.video.h === before.video.h,
@@ -42,26 +49,153 @@ module.exports = async ({ app, manager }) => {
     await waitFor(() => pw.party.memberList.length === 2, 10000);
     await sleep(1500);
 
-    // pen on from the panel's red swatch, draw a line across the upper left
-    await D.inSide(pw, `document.querySelectorAll('.swatch')[0].click()`);
-    await sleep(300);
-    log('pen after swatch click', pw.drawTool, { bodyDrawing: await require('./lib').inOverlay(pw, `document.body.classList.contains('drawing')`) });
+    // pick the pen from the tool drop-down, draw a line across the upper left
+    const pickTool = async (i) => {
+      await D.inSide(pw, `document.querySelector('#tb-tool').click()`);
+      await sleep(150);
+      const rows = await D.inSide(pw, `[...document.querySelectorAll('#dd .dd-row')].map((r) => r.textContent).join(' / ')`);
+      await D.inSide(pw, `document.querySelectorAll('#dd .dd-row')[${i}].click()`);
+      await sleep(250);
+      return rows;
+    };
+    const setSize = async (v) => {
+      await D.inSide(pw, `document.querySelector('#tb-size').click()`);
+      await sleep(150);
+      await D.inSide(pw, `(() => { const s = document.querySelector('#dd .dd-slider'); s.value = '${v}'; s.dispatchEvent(new Event('input')); return 0; })()`);
+      await sleep(300);
+      await D.inSide(pw, `document.querySelector('#tb-size').click()`);
+    };
+    const toolRows = await pickTool(0);
+    log('pen from drop-down', { rows: toolRows }, pw.drawTool, { bodyDrawing: await require('./lib').inOverlay(pw, `document.body.classList.contains('drawing')`) });
     await D.stroke(pw, [0.1, 0.2], [0.4, 0.3]);
     await sleep(600);
     log('host ink', await D.inked(pw));
     log('guest ink after host stroke', await ask({ op: 'inked' }));
 
     // the guest draws in yellow at the lower right
-    await ask({ op: 'draw', color: 1, from: [0.6, 0.7], to: [0.9, 0.8] });
+    await ask({ op: 'draw', color: '#ffd43b', from: [0.6, 0.7], to: [0.9, 0.8] });
     await sleep(800);
     log('host ink after guest stroke', await D.inked(pw));
 
     // chat from the panel's box
-    await D.inSide(pw, `(() => { const i = document.querySelector('#say'); i.value = 'look at this'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return 0; })()`);
+    // Shift+Enter makes a new line in the box; Enter sends both lines
+    pw.sideView.webContents.focus();
+    await D.inSide(pw, `document.querySelector('#say').focus()`);
+    for (const ch of 'look at') pw.sideView.webContents.sendInputEvent({ type: 'char', keyCode: ch });
+    pw.sideView.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return', modifiers: ['shift'] });
+    pw.sideView.webContents.sendInputEvent({ type: 'char', keyCode: '\r', modifiers: ['shift'] });
+    pw.sideView.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return', modifiers: ['shift'] });
+    for (const ch of 'this') pw.sideView.webContents.sendInputEvent({ type: 'char', keyCode: ch });
+    await sleep(200);
+    log('box before Enter', JSON.stringify(await D.inSide(pw, `document.querySelector('#say').value`)), 'height', await D.inSide(pw, `document.querySelector('#say').offsetHeight`));
+    pw.sideView.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+    pw.sideView.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
+    pw.sideView.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
     await sleep(800);
-    log('guest panel chat', await ask({ op: 'chat-text' }));
+    log('guest panel chat', JSON.stringify(await ask({ op: 'chat-text' })), 'box after', JSON.stringify(await D.inSide(pw, `document.querySelector('#say').value`)));
     await D.composite(pw, 'draw-host');
     await sleep(500);
+
+    // ---- eraser: wipe across the middle of the red line ----
+    await pickTool(2);
+    log('eraser tool', pw.drawTool);
+    const redBefore = await D.inked(pw);
+    await D.stroke(pw, [0.25, 0.15], [0.25, 0.35]);
+    await sleep(700);
+    log('after erasing', { host: await D.inked(pw), guest: await ask({ op: 'inked' }), before: redBefore.n });
+
+    // ---- thick highlighter, then the thinnest pen ----
+    await pickTool(1);
+    await setSize(1000);
+    log('marker tool, huge', pw.drawTool);
+    const m0 = await ask({ op: 'inked' });
+    await D.stroke(pw, [0.1, 0.9], [0.4, 0.9]);
+    await sleep(700);
+    const m1 = await ask({ op: 'inked' });
+    log('highlighter on guest', { addedAlpha: m1.alphaSum - m0.alphaSum, addedSolid: m1.n - m0.n });
+    // the huge one wipes most of the picture with the eraser at full size, then undo brings it back
+    await pickTool(2);
+    await D.stroke(pw, [0.05, 0.5], [0.95, 0.5]);
+    await sleep(600);
+    log('huge eraser across the middle', { guest: await ask({ op: 'inked' }) });
+    pw.toOverlay('draw-undo');
+    await sleep(600);
+    log('after undoing it', { guest: await ask({ op: 'inked' }) });
+
+    // ---- fading line: there, then gone by itself after ~3.7 s, on both ----
+    await pickTool(0);
+    await setSize(0);
+    await D.inSide(pw, `document.querySelector('#tb-fade').click()`);
+    await sleep(150);
+    const fadeRows = await D.inSide(pw, `[...document.querySelectorAll('#dd .dd-row')].map((r) => r.textContent).join(' / ')`);
+    await D.inSide(pw, `document.querySelectorAll('#dd .dd-row')[3].click()`);
+    await sleep(300);
+    log('fade on', { rows: fadeRows }, pw.drawTool, { button: await D.inSide(pw, `document.querySelector('#tb-fade').textContent`) });
+    const f0 = { host: (await D.inked(pw)).n, guest: (await ask({ op: 'inked' })).n };
+    await D.stroke(pw, [0.6, 0.1], [0.9, 0.2]);
+    await sleep(300);
+    const f1 = { host: (await D.inked(pw)).n, guest: (await ask({ op: 'inked' })).n };
+    await sleep(4300);
+    const f2 = { host: (await D.inked(pw)).n, guest: (await ask({ op: 'inked' })).n };
+    log('fading line', { before: f0, drawn: f1, after4s: f2 });
+    await D.inSide(pw, `document.querySelector('#tb-fade').click()`);
+    await sleep(150);
+    await D.inSide(pw, `document.querySelectorAll('#dd .dd-row')[0].click()`);
+
+    // ---- colour: double-click the square, pick in the picker ----
+    await D.inSide(pw, `document.querySelector('#tb-colour').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await sleep(200);
+    const pickerOpen = await D.inSide(pw, `!document.querySelector('#cpick').hidden`);
+    await D.inSide(pw, `(() => { const f = document.querySelector('#cp-hex'); f.focus(); f.value = '#00c8ff'; f.dispatchEvent(new Event('input')); return 0; })()`);
+    await sleep(300);
+    // drag on the hue bar to about a third (green)
+    await D.inSide(pw, `(() => { const h = document.querySelector('.cp-hue'); const r = h.getBoundingClientRect(); h.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: r.left + r.width / 3, clientY: r.top + 5, pointerId: 9 })); return 0; })()`);
+    await sleep(300);
+    const colourAfterHue = pw.drawTool.color;
+    await D.inSide(pw, `document.querySelector('#cp-done').click()`);
+    await D.stroke(pw, [0.3, 0.6], [0.5, 0.65]);
+    await sleep(600);
+    log('colour picker', { pickerOpen, afterHex: '#00c8ff', afterHue: colourAfterHue, square: await D.inSide(pw, `getComputedStyle(document.querySelector('#tb-colour')).backgroundColor`), guestInk: await ask({ op: 'inked' }) });
+    await D.composite(pw, 'toolbar');
+    await D.inSide(pw, `document.querySelector('#tb-tool').click()`);
+    await sleep(200);
+    await D.composite(pw, 'toolbar-tool-menu');
+    await D.inSide(pw, `document.querySelector('#tb-tool').click()`);
+    await D.inSide(pw, `document.querySelector('#tb-size').click()`);
+    await sleep(200);
+    await D.composite(pw, 'toolbar-size');
+    await D.inSide(pw, `document.querySelector('#tb-size').click()`);
+    await D.inSide(pw, `document.querySelector('#tb-fade').click()`);
+    await sleep(200);
+    await D.composite(pw, 'toolbar-fade');
+    await D.inSide(pw, `document.querySelector('#tb-fade').click()`);
+    await D.inSide(pw, `document.querySelector('#tb-colour').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await sleep(200);
+    await D.composite(pw, 'toolbar-colour');
+    await D.inSide(pw, `document.querySelector('#cp-done').click()`);
+
+    // ---- emoji: picker reaction (search), quick row follows; emoji into the message ----
+    await D.inSide(pw, `document.querySelector('#more-emoji').click()`);
+    await sleep(300);
+    const pk = await D.inSide(pw, `JSON.stringify({ open: !document.querySelector('#picker').hidden, count: document.querySelectorAll('.pk-emoji').length, groups: document.querySelectorAll('.pk-group').length })`);
+    await D.inSide(pw, `(() => { const s = document.querySelector('#pk-search'); s.value = 'pizza'; s.dispatchEvent(new Event('input')); return 0; })()`);
+    await sleep(200);
+    const found = await D.inSide(pw, `[...document.querySelectorAll('.pk-emoji')].map((b) => b.textContent).join('')`);
+    for (let i = 0; i < 3; i++) await D.inSide(pw, `document.querySelector('.pk-emoji').click()`);
+    await sleep(800);
+    log('picker', JSON.parse(pk), { pizzaSearch: found, guestSaw: (await ask({ op: 'reacts' })).map((r) => r.emoji).join(' '), quickRow: await D.inSide(pw, `document.querySelector('.quick').textContent`) });
+    await D.inSide(pw, `document.querySelector('#pk-close').click()`);
+    await D.inSide(pw, `document.querySelector('#say-emoji').click()`);
+    await sleep(200);
+    await D.inSide(pw, `(() => { const s = document.querySelector('#pk-search'); s.value = 'thumbs up'; s.dispatchEvent(new Event('input')); document.querySelector('.pk-emoji').click(); return 0; })()`);
+    await sleep(300);
+    log('emoji into message', { box: JSON.stringify(await D.inSide(pw, `document.querySelector('#say').value`)), pickerClosed: await D.inSide(pw, `document.querySelector('#picker').hidden`) });
+    await D.inSide(pw, `document.querySelector('#say').value = ''`);
+
+    // ---- the guest renames themself by double-clicking their name ----
+    log('guest rename', await ask({ op: 'rename', name: 'Sam' }));
+    await sleep(500);
+    log('host sees', { members: pw.party.memberList.map((m) => m.name), note: pw.party.note && pw.party.note.text });
 
     // guest undoes their line; then the host clears everything
     await ask({ op: 'undo' });

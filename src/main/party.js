@@ -16,10 +16,13 @@
 //     stuck the host pauses everyone ("Waiting for Sam"), for up to WAIT_LIMIT.
 // Chat, reactions, drawings on the video and the member list go through the host too.
 //
-// Drawing: a stroke is { id, c (colour 0-7), w (size 0-2), p: [x, y, x, y, ...] } with x/y as
+// Drawing: a stroke is { id, c (colour '#rrggbb'), s (line width, fraction of the picture's
+// height), t (0 pen, 1 highlighter, 2 eraser), f (seconds until it fades by itself, 0 = stays),
+// p: [x, y, x, y, ...] } with x/y as
 // fractions of the picture (0..1), so it lands on the same spot whatever size each window is.
 // A stroke arrives in pieces while it is drawn ('seg'). The host keeps everything drawn on the
-// current video (sent to people who join later) and forgets it when the video changes.
+// current video (sent to people who join later; not the fading ones) and forgets it when the
+// video changes.
 //
 // Everything that arrives from another PC is untrusted: validate() checks every message,
 // links only ever go through providers.parse, and text is length-capped (the overlay shows
@@ -33,7 +36,10 @@ const config = require('./config');
 
 const PROTOCOL = 1;
 const INVITE_PREFIX = 'pane://party/';
-const REACTIONS = ['😂', '😮', '❤️', '🔥', '👏', '😢'];
+const REACTIONS = ['😂', '😮', '❤️', '🔥', '👏', '😢']; // the quick row until someone has favourites
+// One emoji (any of them, with joiners / variation selectors / keycaps / tag sequences), nothing else.
+const EMOJI_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|[#*0-9]\uFE0F?\u20E3|[\u200D\uFE0F]|[\u{E0020}-\u{E007F}])+$/u;
+const isEmoji = (v) => typeof v === 'string' && v.length <= 32 && EMOJI_RE.test(v) && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(v);
 const HEARTBEAT_MS = 1500;
 const WAIT_LIMIT_MS = 20000; // stop waiting for someone who has been stuck this long
 const STUCK_AFTER_MS = 900; // a hiccup shorter than this doesn't stop anyone
@@ -47,6 +53,7 @@ const NUDGE_MAX = 0.2;
 const DRAW_MAX_STROKES = 400;
 const DRAW_MAX_POINTS = 40000; // x/y pairs kept, all strokes together
 const DRAW_SEG_POINTS = 64; // x/y pairs in one 'seg'
+const DRAW_COLORS = ['#ff4d4d', '#ffd43b', '#3fcf8e', '#4dabf7', '#ffffff', '#c77dff', '#ff8fd1', '#111111'];
 const DRAW_STROKE_POINTS = 3000; // x/y pairs in one stroke
 
 const parties = new Set();
@@ -55,6 +62,19 @@ let ipcWired = false;
 const now = () => Date.now();
 const clampText = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+/** Chat text: like clampText, but line breaks (Shift+Enter) stay; at most 12 lines. */
+const clampChat = (v) =>
+  typeof v === 'string'
+    ? v
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
+        .split('\n')
+        .slice(0, 12)
+        .join('\n')
+        .trim()
+        .slice(0, 500)
+    : '';
 
 /** A drawing message from anywhere -> a clean one, or null. */
 function cleanDraw(m, maxPairs = DRAW_SEG_POINTS) {
@@ -71,9 +91,14 @@ function cleanDraw(m, maxPairs = DRAW_SEG_POINTS) {
     if (typeof v !== 'number' || !Number.isFinite(v) || v < -0.05 || v > 1.05) return null;
     p.push(Math.round(v * 10000) / 10000);
   }
-  const c = Number.isInteger(m.c) && m.c >= 0 && m.c < 8 ? m.c : 0;
-  const w = Number.isInteger(m.w) && m.w >= 0 && m.w < 3 ? m.w : 1;
-  return { op, id, c, w, p };
+  // 0.6.1 sent colour and size as numbers from a short list; they are turned into the new kind.
+  const c = typeof m.c === 'string' && /^#[0-9a-f]{6}$/i.test(m.c) ? m.c.toLowerCase() : DRAW_COLORS[Number.isInteger(m.c) ? m.c : 0] || DRAW_COLORS[0];
+  const oldSize = Number.isInteger(m.w) ? [0.0025, 0.005, 0.009, 0.016][m.w] : null;
+  const s = typeof m.s === 'number' && Number.isFinite(m.s) ? Math.min(Math.max(m.s, 0.0008), 0.2) : oldSize || 0.005;
+  const t = Number.isInteger(m.t) && m.t >= 0 && m.t < 3 ? m.t : 0;
+  const fs = m.f === true || m.f === 1 ? 3 : typeof m.f === 'number' && Number.isFinite(m.f) ? Math.min(Math.max(m.f, 0), 30) : 0;
+  const f = t === 2 ? 0 : fs;
+  return { op, id, c, s, t, f, p };
 }
 
 /** "pane://party/abc123" (or just the code) -> host peer id, or null. */
@@ -258,16 +283,27 @@ class Party {
         break;
       }
       case 'chat': {
-        const text = clampText(msg.text, 500);
+        const text = clampChat(msg.text);
         if (text) this.postChat(member.name, text);
         break;
       }
       case 'react':
-        if (REACTIONS.includes(msg.emoji)) this.postReaction(member.name, msg.emoji);
+        if (isEmoji(msg.emoji)) this.postReaction(member.name, msg.emoji);
         break;
       case 'queue-op':
         this.queueOp(msg);
         break;
+      case 'rename': {
+        const name = this.uniqueName(msg.name, member);
+        if (!name || name === member.name) break;
+        const old = member.name;
+        member.name = name;
+        this.renameInChat(old, name);
+        this.refreshMembers();
+        this.send(from, { type: 'renamed', name });
+        this.noteAll(`${old} is now ${name}`);
+        break;
+      }
       case 'draw':
         this.hostDraw(this.tagFor(from), msg, from);
         break;
@@ -320,11 +356,21 @@ class Party {
         break;
       }
       case 'react':
-        if (REACTIONS.includes(msg.emoji)) this.pw.toOverlay('party-react', { emoji: msg.emoji, from: clampText(msg.from, 24) });
+        if (isEmoji(msg.emoji)) this.pw.toOverlay('party-react', { emoji: msg.emoji, from: clampText(msg.from, 24) });
         break;
       case 'note':
         this.setNote(clampText(msg.text, 80));
         break;
+      case 'renamed': {
+        const name = clampText(msg.name, 24);
+        if (name) {
+          this.renameInChat(this.name, name);
+          this.name = name;
+          saveName(name);
+          this.push();
+        }
+        break;
+      }
       case 'draw': {
         const d = cleanDraw(msg);
         if (d) this.pw.toOverlay('party-draw', d);
@@ -686,17 +732,53 @@ class Party {
     }
   }
 
+  // ---- your name -------------------------------------------------------------------------
+
+  /** Change the name the others see (double-click it in the party panel). */
+  rename(name) {
+    const clean = clampText(name, 24);
+    if (!clean || clean === this.name) return;
+    if (!this.isHost) {
+      this.send(this.hostId, { type: 'rename', name: clean }); // the host answers 'renamed'
+      return;
+    }
+    const unique = this.uniqueName(clean, null);
+    const old = this.name;
+    this.name = unique;
+    saveName(unique);
+    this.renameInChat(old, unique);
+    this.refreshMembers();
+    this.noteAll(`${old} is now ${unique}`);
+  }
+
+  /** Host: `wanted`, or "wanted 2" etc. if someone else already has it. `member` = who asks (null: the host). */
+  uniqueName(wanted, member) {
+    const base = clampText(wanted, 24);
+    if (!base) return null;
+    const taken = new Set([...(member ? [this.name] : []), ...[...this.members.values()].filter((m) => m !== member).map((m) => m.name)]);
+    let name = base;
+    for (let i = 2; taken.has(name); i++) name = `${clampText(wanted, 21)} ${i}`;
+    return name;
+  }
+
+  /** Earlier messages follow the new name (so your own stay marked as yours). */
+  renameInChat(old, name) {
+    for (const m of this.chat) if (m.from === old) m.from = name;
+  }
+
   // ---- chat and reactions --------------------------------------------------------------
 
   say(text) {
-    const clean = clampText(text, 500);
+    const clean = clampChat(text);
     if (!clean) return;
     if (this.isHost) this.postChat(this.name, clean);
     else this.send(this.hostId, { type: 'chat', text: clean });
   }
 
   react(emoji) {
-    if (!REACTIONS.includes(emoji)) return;
+    if (!isEmoji(emoji)) return;
+    rememberEmoji(emoji);
+    this.push(); // the panel's quick row follows what you use most
     if (this.isHost) this.postReaction(this.name, emoji);
     else this.send(this.hostId, { type: 'react', emoji });
   }
@@ -744,12 +826,14 @@ class Party {
       const id = `${tag}:${d.id}`.slice(0, 40);
       out = { ...d, id };
       if (d.op === 'del') this.strokes.delete(id);
-      else {
+      else if (d.f) {
+        // a fading line: passed on, not kept (it is gone in a few seconds anyway)
+      } else {
         const s = this.strokes.get(id);
         if (s) {
           if (s.p.length < DRAW_STROKE_POINTS * 2) s.p.push(...d.p.slice(0, DRAW_STROKE_POINTS * 2 - s.p.length));
         }
-        else this.strokes.set(id, { id, c: d.c, w: d.w, p: [...d.p] });
+        else this.strokes.set(id, { id, c: d.c, s: d.s, t: d.t, p: [...d.p] });
         this.trimStrokes();
       }
     }
@@ -833,7 +917,8 @@ class Party {
       waitingForMe: waiting.includes(this.name),
       note: this.note && now() - this.note.at < 6000 ? this.note.text : null,
       chat: this.chat.map((m) => ({ ...m, me: m.from === this.name })),
-      reactions: REACTIONS,
+      reactions: favouriteEmoji(),
+      recentEmoji: ((config.get().party || {}).recentEmoji || []).map((r) => r && r.e).filter(isEmoji).slice(0, 24),
     };
   }
 
@@ -875,9 +960,36 @@ class Party {
   }
 }
 
+/** Keep the party name in settings, so it is the default next time. */
+function saveName(name) {
+  const p = config.get().party || {};
+  if (p.name !== name) config.set('party', { ...p, name });
+}
+
+/** Count an emoji the user sent (the panel's quick row shows the most used, latest first). */
+function rememberEmoji(emoji) {
+  const p = config.get().party || {};
+  const list = Array.isArray(p.recentEmoji) ? p.recentEmoji.filter((r) => r && isEmoji(r.e)) : [];
+  const found = list.find((r) => r.e === emoji);
+  const entry = found || { e: emoji, n: 0 };
+  entry.n = Math.min(9999, (Number(entry.n) || 0) + 1);
+  entry.at = Date.now();
+  const next = [entry, ...list.filter((r) => r !== found)].slice(0, 30);
+  config.set('party', { ...p, recentEmoji: next });
+}
+
+/** The quick reaction row: the six most used of the recent ones (ties: the latest), topped up with the defaults. */
+function favouriteEmoji() {
+  const p = config.get().party || {};
+  const list = Array.isArray(p.recentEmoji) ? p.recentEmoji.filter((r) => r && isEmoji(r.e)) : [];
+  const top = [...list].sort((a, b) => (b.n || 0) - (a.n || 0) || (b.at || 0) - (a.at || 0)).slice(0, 6).map((r) => r.e);
+  for (const e of REACTIONS) if (top.length < 6 && !top.includes(e)) top.push(e);
+  return top;
+}
+
 function cleanChat(m) {
   if (!m || typeof m !== 'object') return null;
-  const text = clampText(m.text, 500);
+  const text = clampChat(m.text);
   if (!text) return null;
   return { from: clampText(m.from, 24) || '?', text, ts: num(m.ts) || now() };
 }
@@ -896,4 +1008,4 @@ function cleanState(m) {
   };
 }
 
-module.exports = { Party, parseInvite, savedName, REACTIONS, INVITE_PREFIX };
+module.exports = { Party, parseInvite, savedName, REACTIONS, INVITE_PREFIX, isEmoji, rememberEmoji };

@@ -195,7 +195,7 @@ section {
   height: 20px;
   border-radius: 50%;
   background: var(--c);
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22); /* so the black one shows too */
   transition: transform 0.1s ease;
 }
 
@@ -260,6 +260,7 @@ section {
 
 .msg {
   line-height: 1.4;
+  white-space: pre-wrap; /* keep Shift+Enter line breaks */
   overflow-wrap: anywhere;
   user-select: text;
 }
@@ -277,7 +278,12 @@ section {
 #say {
   margin: 0 10px 10px;
   height: 36px;
-  padding: 0 12px;
+  min-height: 36px;
+  max-height: 120px;
+  padding: 8px 12px;
+  resize: none;
+  overflow-y: auto;
+  line-height: 1.35;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.05);
@@ -334,4 +340,449 @@ section {
 ::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.14);
   border-radius: 4px;
+}
+
+/* ---- drawing toolbar: tool / size / fade drop-downs, colour square ------------------ */
+
+.draw {
+  position: relative; /* the drop-downs are placed inside it */
+}
+
+.toolbar {
+  gap: 4px;
+}
+
+.tb-btn {
+  height: 34px;
+  padding: 0 4px 0 7px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--fg-dim);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.tb-btn:hover,
+.tb-btn.open {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.tb-btn .tb-icon svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+.caret svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  transform: rotate(90deg);
+  opacity: 0.6;
+}
+
+#tb-tool.on {
+  background: var(--pen);
+  border-color: transparent;
+  color: #111;
+}
+
+body.erasing #tb-tool.on {
+  background: #e8e8ee;
+}
+
+.size-dot {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+}
+
+.size-dot i {
+  width: var(--d, 6px);
+  height: var(--d, 6px);
+  border-radius: 50%;
+  background: var(--fg-dim);
+}
+
+#tb-fade.on {
+  color: var(--fg);
+  border-color: rgba(125, 176, 255, 0.55);
+  background: rgba(125, 176, 255, 0.14);
+}
+
+.fade-secs {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fade-secs:empty {
+  display: none;
+}
+
+/* the colour: one square; double-click opens the picker */
+.colour {
+  width: 26px;
+  height: 26px;
+  margin-left: 2px;
+  border-radius: 7px;
+  background: var(--c, #ff4d4d);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+
+.colour:hover {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25), 0 0 0 2px rgba(255, 255, 255, 0.18);
+}
+
+/* ---- the drop-downs ---------------------------------------------------------------- */
+
+#dd {
+  position: absolute;
+  z-index: 9;
+  min-width: 170px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #1f1f25;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+}
+
+#dd[hidden] {
+  display: none;
+}
+
+.dd-row {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 8px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--fg-dim);
+  text-align: left;
+}
+
+.dd-row:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.dd-row svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+.dd-row.on {
+  color: var(--fg);
+}
+
+.dd-row.on::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--pen);
+}
+
+.dd-label {
+  flex: 1;
+}
+
+.dd-extra {
+  color: var(--fg-faint);
+  font-size: 11px;
+}
+
+.dd-size {
+  width: 260px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 6px;
+}
+
+.dd-tiny {
+  color: var(--fg-faint);
+  font-size: 11px;
+}
+
+.dd-slider {
+  flex: 1;
+  accent-color: var(--pen);
+}
+
+.dd-size-preview {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  overflow: hidden;
+}
+
+.dd-size-preview i {
+  border-radius: 50%;
+  background: var(--pen);
+}
+
+/* ---- colour picker ----------------------------------------------------------------- */
+
+#cpick {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  top: 150px; /* side.js openColour() puts it just under the colour square */
+  z-index: 11;
+  padding: 12px;
+  border-radius: 12px;
+  background: #1f1f25;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+}
+
+#cpick[hidden] {
+  display: none;
+}
+
+.cp-sv {
+  position: relative;
+  height: 150px;
+  border-radius: 8px;
+  background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, var(--hue, red));
+  cursor: crosshair;
+}
+
+.cp-sv-knob,
+.cp-hue-knob {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.cp-hue {
+  position: relative;
+  height: 14px;
+  margin-top: 10px;
+  border-radius: 7px;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  cursor: pointer;
+}
+
+.cp-hue-knob {
+  top: 50%;
+}
+
+.cp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cp-preview {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+
+#cp-hex {
+  width: 90px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fg);
+  font: 600 12.5px/1 ui-monospace, Consolas, monospace;
+  outline: none;
+}
+
+.cp-quick {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.cp-q {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--c);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+.cp-q:hover {
+  transform: scale(1.1);
+}
+
+/* ---- reactions: your most used, and the + for every emoji --------------------------- */
+
+.reacts {
+  align-items: center;
+  gap: 2px;
+}
+
+.quick {
+  flex: 1;
+  display: flex;
+  justify-content: space-between;
+}
+
+/* ---- your name ---------------------------------------------------------------------- */
+
+.member.me .name,
+.msg.me .from {
+  cursor: text;
+}
+
+.rename {
+  width: 150px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(125, 176, 255, 0.7);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  outline: none;
+}
+
+/* ---- message box with its emoji button ---------------------------------------------- */
+
+.say-row {
+  position: relative;
+  margin: 0 10px 10px;
+}
+
+.say-row #say {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding-right: 38px;
+}
+
+#say-emoji {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  width: 30px;
+  height: 30px;
+}
+
+/* ---- the emoji picker --------------------------------------------------------------- */
+
+#picker {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: 56px;
+  height: min(380px, calc(100vh - 120px));
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: #1c1c21;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+#picker[hidden] {
+  display: none;
+}
+
+.pk-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 6px 4px 8px;
+}
+
+#pk-search {
+  flex: 1;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+
+#pk-search:focus {
+  border-color: rgba(125, 176, 255, 0.6);
+}
+
+.pk-tabs {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 6px 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pk-tab {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 15px;
+  line-height: 26px;
+}
+
+.pk-tab:hover {
+  background: var(--hover);
+}
+
+.pk-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 6px 8px;
+}
+
+.pk-title {
+  position: sticky;
+  top: 0;
+  padding: 8px 4px 4px;
+  background: #1c1c21;
+  color: var(--fg-faint);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+}
+
+.pk-emoji {
+  height: 34px;
+  border-radius: 8px;
+  font-size: 22px;
+  line-height: 34px;
+}
+
+.pk-emoji:hover {
+  background: var(--hover);
+}
+
+.pk-none {
+  margin: 30px 0;
+  text-align: center;
+  color: var(--fg-faint);
 }

@@ -16,24 +16,36 @@
       <button class="icon-btn" id="close" type="button" tabindex="-1" title="Hide panel"></button>
     </header>
 
+    <!-- double-click your own name to change it -->
     <section class="members"></section>
 
     <section class="draw">
       <div class="label">Draw on the video <span class="hint">everyone sees it</span></div>
-      <div class="draw-row">
-        <button class="icon-btn pen" id="pen" type="button" tabindex="-1" title="Pen (Esc to stop)"></button>
-        <div class="swatches"></div>
+      <!-- each button opens its own drop-down (side.js): tool, size, fade; the colour square
+           opens the colour picker on double-click -->
+      <div class="draw-row toolbar">
+        <button class="tb-btn" id="tb-tool" type="button" tabindex="-1" title="Pen, highlighter or eraser"><span class="tb-icon"></span><span class="caret"></span></button>
+        <button class="tb-btn" id="tb-size" type="button" tabindex="-1" title="Size"><span class="size-dot"><i></i></span><span class="caret"></span></button>
+        <button class="tb-btn" id="tb-fade" type="button" tabindex="-1" title="Fade: lines disappear by themselves"><span class="tb-icon"></span><span class="fade-secs"></span><span class="caret"></span></button>
+        <button class="colour" id="tb-colour" type="button" tabindex="-1" title="Colour (double-click to change)"></button>
         <span class="spacer"></span>
         <button class="icon-btn" id="undo" type="button" tabindex="-1" title="Undo my last line (Ctrl+Z)"></button>
         <button class="icon-btn" id="clear" type="button" tabindex="-1" title="Clear the drawing for everyone"></button>
       </div>
+      <div id="dd" hidden></div>
     </section>
 
-    <section class="reacts"></section>
+    <section class="reacts">
+      <div class="quick"></div>
+      <button class="icon-btn" id="more-emoji" type="button" tabindex="-1" title="More emoji"></button>
+    </section>
 
     <section class="chat">
       <div class="chat-list"></div>
-      <input id="say" type="text" maxlength="500" placeholder="Say something…" spellcheck="false" autocomplete="off" />
+      <div class="say-row">
+        <textarea id="say" rows="1" maxlength="500" placeholder="Say something…" spellcheck="false" autocomplete="off"></textarea>
+        <button class="icon-btn" id="say-emoji" type="button" tabindex="-1" title="Emoji"></button>
+      </div>
     </section>
 
     <footer class="foot">
@@ -41,6 +53,29 @@
       <span class="spacer"></span>
       <button class="text-btn danger" id="leave" type="button" tabindex="-1">Leave</button>
     </footer>
+
+    <!-- colour picker: saturation/brightness square, hue bar, hex, quick colours (side.js) -->
+    <div id="cpick" hidden>
+      <div class="cp-sv"><i class="cp-sv-knob"></i></div>
+      <div class="cp-hue"><i class="cp-hue-knob"></i></div>
+      <div class="cp-row">
+        <span class="cp-preview"></span>
+        <input id="cp-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" />
+        <span class="spacer"></span>
+        <button class="text-btn" id="cp-done" type="button" tabindex="-1">Done</button>
+      </div>
+      <div class="cp-quick"></div>
+    </div>
+
+    <!-- every emoji: sends a reaction, or goes into the message (side.js openPicker) -->
+    <div id="picker" hidden>
+      <div class="pk-head">
+        <input id="pk-search" type="text" placeholder="Search emoji" spellcheck="false" autocomplete="off" />
+        <button class="icon-btn" id="pk-close" type="button" tabindex="-1" title="Close"></button>
+      </div>
+      <div class="pk-tabs"></div>
+      <div class="pk-body"></div>
+    </div>
 
     <script type="module" src="side.js"></script>
   </body>

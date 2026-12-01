@@ -359,41 +359,96 @@ let press = null;
 
 // Click and hold the video: 2x for as long as the button is down (like YouTube's app).
 // A hold is a press that stays put for HOLD_DELAY; moving first still drags the window.
+// While holding: drag up for faster, down for slower (HOLD_STEP per HOLD_STEP_PX), and drag
+// right past HOLD_LOCK_PX to lock: letting go then keeps that speed until the video is clicked.
 const HOLD_DELAY = 400;
+const HOLD_RATE = 2;
+const HOLD_STEP = 0.25;
+const HOLD_STEP_PX = 26;
+const HOLD_LOCK_PX = 70;
 let holding = false;
+let hold = null; // { x, y, rate, lockReady } while the button is down
+let locked = false; // a held speed kept after letting go
 
 function canHold() {
   const s = ctx.s;
   return !!s.source && s.ready && !s.paused && !s.ended && !s.loading && !s.error && s.rates.length > 0 && !(s.ad && s.ad.showing) && !(s.isLive && s.liveHead);
 }
 
-function startHold() {
+function holdBadge(rate) {
+  $('.hold-value').textContent = rateText(rate);
+  body.classList.toggle('rate-lock-ready', !!(hold && hold.lockReady));
+  body.classList.toggle('rate-locked', locked);
+}
+
+function startHold(p) {
   if (holding || !canHold()) return;
+  if (locked) unlockHold(false);
   holding = true;
+  hold = { x: p.x, y: p.y, rate: HOLD_RATE, lockReady: false };
+  try {
+    surface.setPointerCapture(p.pointerId); // keep the drag even if it leaves the picture
+  } catch {}
   body.classList.add('rate-held');
-  pane.send('rate-hold', { on: true });
+  holdBadge(HOLD_RATE);
+  pane.send('rate-hold', { on: true, rate: HOLD_RATE });
+}
+
+/** Up = faster, down = slower; right = lock. */
+function moveHold(e) {
+  const rate = clamp(HOLD_RATE + Math.round((hold.y - e.screenY) / HOLD_STEP_PX) * HOLD_STEP, RATE_MIN, RATE_MAX);
+  hold.lockReady = e.screenX - hold.x > HOLD_LOCK_PX;
+  if (rate !== hold.rate) {
+    hold.rate = rate;
+    pane.send('rate-hold', { on: true, rate });
+  }
+  holdBadge(rate);
 }
 
 function endHold() {
   if (!holding) return;
   holding = false;
-  body.classList.remove('rate-held');
+  if (hold && hold.lockReady) {
+    // Locked: the speed stays after letting go; a click on the video (or a new speed) ends it.
+    const rate = hold.rate;
+    locked = true;
+    hold = null;
+    holdBadge(rate);
+    return;
+  }
+  hold = null;
+  body.classList.remove('rate-held', 'rate-lock-ready');
   pane.send('rate-hold', { on: false });
+}
+
+/** Leave the locked speed: back to the window's own speed (tell = ask the main process). */
+function unlockHold(tell = true) {
+  if (!locked) return;
+  locked = false;
+  body.classList.remove('rate-held', 'rate-locked', 'rate-lock-ready');
+  if (tell) pane.send('rate-hold', { on: false });
 }
 
 surface.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
-  press = { x: e.screenX, y: e.screenY, dragging: false, dismissed: closeTransient(), held: false };
+  press = { x: e.screenX, y: e.screenY, pointerId: e.pointerId, dragging: false, dismissed: closeTransient(), held: false };
   const p = press;
+  if (locked) {
+    // A click while a speed is locked just unlocks it (no pause, no hold).
+    unlockHold();
+    p.dismissed = true;
+    return;
+  }
   p.timer = setTimeout(() => {
     if (press !== p || p.dragging || p.dismissed) return;
     p.held = canHold();
-    startHold();
+    startHold(p);
   }, HOLD_DELAY);
   wake(); // a click counts as "I'm here", same as moving the mouse
 });
 
 surface.addEventListener('pointermove', (e) => {
+  if (holding && hold && e.buttons & 1) return moveHold(e);
   if (!press || press.dragging || press.held || !(e.buttons & 1)) return;
   if (Math.hypot(e.screenX - press.x, e.screenY - press.y) > 4) {
     clearTimeout(press.timer);
@@ -410,6 +465,8 @@ window.addEventListener('pointerup', () => {
 // Let go anywhere, or lose the window, and the hold ends too.
 window.addEventListener('pointercancel', endHold);
 window.addEventListener('blur', endHold);
+// The main process says the user picked a speed (slider, keys): a locked hold is over.
+pane.on('rate-unlocked', () => unlockHold(false));
 document.documentElement.addEventListener('pointerleave', (e) => {
   if (!(e.buttons & 1)) endHold();
 });
@@ -925,6 +982,7 @@ const accounts = createAccounts({ pane, ctx, modal, toast: showToast });
 const party = createParty({ pane, ctx, modal, onChange: () => render() });
 const draw = createDraw({ pane });
 $('.hold-arrows').append(icon('next'));
+$('.hold-lock').append(icon('lock'));
 let lastNote = null;
 
 window.addEventListener('resize', () => {
@@ -943,7 +1001,9 @@ window.addEventListener('focus', () => {
 
 pane.on('state', (s) => {
   const wasEmpty = !ctx.s.source;
+  const wasId = ctx.s.id;
   setState(s);
+  if (locked && ctx.s.id !== wasId) unlockHold(); // a locked speed is for the video it was set on
   if (wasEmpty && ctx.s.source) closePalette();
   if (!wasEmpty && !ctx.s.source) {
     // "Back": the video is gone, this is the start screen again.

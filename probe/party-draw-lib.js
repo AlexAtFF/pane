@@ -19,11 +19,11 @@ function inked(pw) {
     `(() => {
       const c = document.querySelector('#draw');
       const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-      let n = 0, sx = 0, sy = 0, r = 0, g = 0, b = 0;
+      let n = 0, a = 0, sx = 0, sy = 0, r = 0, g = 0, b = 0;
       for (let i = 0; i < d.length; i += 16) {
-        if (d[i + 3] > 128) { n++; const p = i / 4; sx += p % c.width; sy += Math.floor(p / c.width); r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+        if (d[i + 3] > 20) { a += d[i + 3]; } if (d[i + 3] > 128) { n++; const p = i / 4; sx += p % c.width; sy += Math.floor(p / c.width); r += d[i]; g += d[i + 1]; b += d[i + 2]; }
       }
-      return JSON.stringify(n ? { n, x: +(sx / n / c.width).toFixed(3), y: +(sy / n / c.height).toFixed(3), rgb: [Math.round(r / n), Math.round(g / n), Math.round(b / n)] } : { n: 0 });
+      return JSON.stringify(n || a ? { n, alphaSum: Math.round(a / 255), x: n ? +(sx / n / c.width).toFixed(3) : null, y: n ? +(sy / n / c.height).toFixed(3) : null, rgb: n ? [Math.round(r / n), Math.round(g / n), Math.round(b / n)] : null } : { n: 0 });
     })()`,
   ).then(JSON.parse);
 }

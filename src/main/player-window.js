@@ -117,7 +117,7 @@ class PlayerWindow {
     this.sideWidth = SIDE_WIDTH;
     this.shownPx = 0; // width of the panels as drawn right now (moves during a slide)
     this.slide = null; // the running slide animation
-    this.drawTool = { on: false, color: 0 }; // pen state, shared by overlay and panel
+    this.drawTool = { on: false, color: '#ff4d4d', size: 0.005, kind: 'pen', fade: 0 }; // drawing tool, shared by overlay and panel
     this.audio = { volume: clamp(num(cfg.playback.startVolume, 1), 0, 1), muted: !!cfg.playback.startMuted };
     this.quality = cfg.playback.quality || 'auto';
     this.rate = 1; // playback speed; kept for every video this window plays
@@ -587,7 +587,14 @@ class PlayerWindow {
       this.quality = String(arg || 'auto');
     } else if (name === 'setRate') {
       arg = clamp(Math.round(num(arg, 1) * 1000) / 1000, RATE_MIN, RATE_MAX);
-      if (!opts.transient) this.rate = arg; // transient: the watch party catching up, not the user's speed
+      if (!opts.transient) {
+        this.rate = arg; // transient: the watch party catching up or a held speed, not the user's speed
+        if (this.heldFrom !== undefined && this.heldFrom !== null && !opts.fromParty) {
+          // The user picked a speed while one was held / locked: that wins, the hold is over.
+          this.heldFrom = null;
+          this.toOverlay('rate-unlocked');
+        }
+      }
     }
     if (opts.flash) {
       let icon = opts.flash;
@@ -604,11 +611,12 @@ class PlayerWindow {
    * Click and hold on the video: 2x while held, then back to the window's own speed.
    * (In a watch party this is a speed change like any other, so everyone goes 2x.)
    */
-  holdRate(on) {
+  /** Click and hold: a temporary speed (2x, or what the drag up/down chose); off = back to the window's own. */
+  holdRate(on, rate) {
     if (on) {
-      if (this.heldFrom !== undefined && this.heldFrom !== null) return;
-      this.heldFrom = this.rate || 1;
-      this.player('setRate', 2, { transient: true });
+      const r = clamp(num(rate, 2), RATE_MIN, RATE_MAX);
+      if (this.heldFrom === undefined || this.heldFrom === null) this.heldFrom = this.rate || 1;
+      this.player('setRate', r, { transient: true });
     } else if (this.heldFrom !== undefined && this.heldFrom !== null) {
       const back = this.heldFrom;
       this.heldFrom = null;
@@ -648,7 +656,8 @@ class PlayerWindow {
     // During a slide shownPx moves between the old and new panel width; the panels keep their
     // full width and the window's edge uncovers them, so they slide out from behind the video.
     const cw = Math.min(this.shownPx, Math.max(0, width - 160));
-    const vw = Math.max(1, width - cw);
+    // While a panel slides the picture stays exactly as wide as it was (no 1px wobble).
+    const vw = this.slide && this.slide.videoW && this.slide.videoW < width ? this.slide.videoW : Math.max(1, width - cw);
     const area = { x: 0, y: 0, width: vw, height: Math.max(1, height) };
     if (this.page) this.page.setBounds(area);
     this.overlay.setBounds(area);
@@ -824,12 +833,15 @@ class PlayerWindow {
     // Opening from nothing: remember the exact window, and go back to exactly that when every
     // panel is closed again (if the window wasn't resized meanwhile), so rounding between
     // screen and window pixels never makes the video creep.
-    if (!this.shownPx && total) this.panelBase = { width: b.width, height: b.height, shown: total };
+    const px = drag.pixelRect(win); // the same window in screen pixels (null without the native helper)
+    let basePx = null;
+    if (!this.shownPx && total) this.panelBase = { width: b.width, height: b.height, shown: total, px };
     else if (!total && this.panelBase) {
       const base = this.panelBase;
       if (Math.abs(b.width - this.shownPx - base.width) <= 4 && Math.abs(b.height - base.height) <= 4) {
         to.width = base.width;
         to.height = base.height;
+        if (base.px && px && base.px.height === px.height) basePx = base.px.width;
       }
       this.panelBase = null;
     }
@@ -844,15 +856,24 @@ class PlayerWindow {
     // No aspect lock or minimum size in the way while the width changes.
     win.setAspectRatio(0);
     win.setMinimumSize(1, 1);
+    // Only the width changes (the usual case): animate it in screen pixels with the window's
+    // position pinned by Windows. Going through setBounds every frame re-rounds the whole
+    // rectangle at fractional display scales (175%), which shook the window by a pixel.
+    const pixelSlide = !!px && to.x === b.x && to.y === b.y && to.height === b.height;
+    const scale = screen.getDisplayMatching(b).scaleFactor || 1;
+    const pxTo = pixelSlide ? basePx || px.width + Math.round((total - from.shown) * scale) : 0;
     const started = Date.now();
-    const slide = {};
+    // The picture keeps the width it has now for the whole slide (see layout()).
+    const slide = { videoW: Math.max(1, win.getContentBounds().width - from.shown) };
+    let pixels = pixelSlide;
     const step = () => {
       if (this.destroyed || this.slide !== slide) return;
       const k = Math.min(1, (Date.now() - started) / SLIDE_MS);
       const e = 1 - (1 - k) ** 3; // ease out
       const lerp = (a, z) => Math.round(a + (z - a) * e);
       this.shownPx = lerp(from.shown, total);
-      win.setBounds({ x: lerp(from.x, to.x), y: lerp(from.y, to.y), width: lerp(from.width, to.width), height: lerp(from.height, to.height) });
+      if (pixels) pixels = drag.setPixelSize(win, lerp(px.width, pxTo), px.height);
+      if (!pixels) win.setBounds({ x: lerp(from.x, to.x), y: lerp(from.y, to.y), width: lerp(from.width, to.width), height: lerp(from.height, to.height) });
       this.layout();
       if (k >= 1) {
         clearInterval(slide.timer);
@@ -922,11 +943,16 @@ class PlayerWindow {
     } else remove();
   }
 
-  /** Pen on/off and colour; the overlay draws, the panel shows the buttons. */
-  setDrawTool(next) {
-    const on = !!(next && next.on) && !!this.party;
-    const color = next && Number.isInteger(next.color) && next.color >= 0 && next.color < 8 ? next.color : this.drawTool.color;
-    this.drawTool = { on, color };
+  /** The drawing tool (on/off, pen / highlighter / eraser, colour, size, fading); the overlay
+   *  draws with it, the panel shows it. */
+  setDrawTool(next = {}) {
+    const cur = this.drawTool;
+    const on = !!next.on && !!this.party;
+    const color = typeof next.color === 'string' && /^#[0-9a-f]{6}$/i.test(next.color) ? next.color.toLowerCase() : cur.color;
+    const size = typeof next.size === 'number' && Number.isFinite(next.size) ? clamp(next.size, 0.001, 0.16) : cur.size;
+    const kind = ['pen', 'marker', 'eraser'].includes(next.kind) ? next.kind : cur.kind;
+    const fade = typeof next.fade === 'number' && Number.isFinite(next.fade) ? clamp(next.fade, 0, 30) : cur.fade; // seconds, 0 = lines stay
+    this.drawTool = { on, color, size, kind, fade };
     this.toOverlay('draw-tool', this.drawTool);
   }
 }

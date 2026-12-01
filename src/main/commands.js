@@ -44,13 +44,19 @@ const commands = {
   },
   reload: (pw) => pw.reload(),
   'update:install': (_pw, _payload, manager) => manager.installUpdate(),
-  'rate-hold': (pw, { on }) => pw.holdRate(!!on),
+  'rate-hold': (pw, { on, rate }) => pw.holdRate(!!on, rate),
   'queue:add': (pw, { input }) => pw.enqueue(String(input || '')),
   'party:start': (pw, { name }, manager) => manager.startParty(pw, String(name || '')),
   'party:join': (pw, { invite, name }, manager) => manager.joinParty(pw, String(invite || ''), String(name || '')),
   'party:leave': (pw) => pw.party && pw.party.leave(),
   'party:chat': (pw, { text }) => pw.party && pw.party.say(String(text || '')),
   'party:react': (pw, { emoji }) => pw.party && pw.party.react(String(emoji || '')),
+  'party:rename': (pw, { name }) => pw.party && pw.party.rename(String(name || '')),
+  // An emoji put into a chat message from the picker counts towards the favourites too.
+  'party:emoji-used': (pw, { emoji }) => {
+    if (party.isEmoji(String(emoji || ''))) party.rememberEmoji(String(emoji));
+    if (pw.party) pw.party.push();
+  },
   // The party panel (src/overlay/side.html) and drawing on the video.
   'side:toggle': (pw, { open }) => pw.toggleSide(typeof open === 'boolean' ? open : undefined),
   'draw:tool': (pw, tool) => pw.setDrawTool({ ...pw.drawTool, ...tool }),

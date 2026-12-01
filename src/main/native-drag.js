@@ -12,9 +12,12 @@ if (process.platform === 'win32') {
   try {
     const koffi = require('koffi');
     const lib = koffi.load('user32.dll');
+    const RECT = koffi.struct('PANE_RECT', { left: 'int32', top: 'int32', right: 'int32', bottom: 'int32' });
     user32 = {
       ReleaseCapture: lib.func('int __stdcall ReleaseCapture()'),
       PostMessageW: lib.func('int __stdcall PostMessageW(uintptr_t hWnd, uint32_t msg, uintptr_t wParam, intptr_t lParam)'),
+      GetWindowRect: lib.func('int __stdcall GetWindowRect(uintptr_t hWnd, _Out_ PANE_RECT *rect)'),
+      SetWindowPos: lib.func('int __stdcall SetWindowPos(uintptr_t hWnd, uintptr_t after, int x, int y, int cx, int cy, uint32_t flags)'),
     };
     dwmSet = koffi
       .load('dwmapi.dll')
@@ -70,4 +73,37 @@ function stop(win) {
   manual.delete(win);
 }
 
-module.exports = { start, stop, styleWindow, isNative: () => !!user32 };
+// ---- sizing in real screen pixels -------------------------------------------------------
+// Electron sizes windows in scaled units (DIPs). At a fractional display scale (125%, 175%…)
+// each setBounds is rounded to pixels afresh, which can nudge the window's left edge and height
+// by a pixel; done every frame of an animation that reads as the window shaking. These change
+// only the width, in pixels, with the position left alone by Windows itself (SWP_NOMOVE).
+
+/** The window's outer rectangle in screen pixels: { x, y, width, height }, or null. */
+function pixelRect(win) {
+  if (!user32) return null;
+  try {
+    const r = {};
+    if (!user32.GetWindowRect(hwndOf(win), r)) return null;
+    return { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top };
+  } catch {
+    return null;
+  }
+}
+
+const SWP_NOMOVE = 0x0002;
+const SWP_NOZORDER = 0x0004;
+const SWP_NOACTIVATE = 0x0010;
+const SWP_NOOWNERZORDER = 0x0200;
+
+/** Set the window's size in pixels without moving it. False if that isn't possible here. */
+function setPixelSize(win, width, height) {
+  if (!user32) return false;
+  try {
+    return !!user32.SetWindowPos(hwndOf(win), 0, 0, 0, Math.round(width), Math.round(height), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { start, stop, styleWindow, pixelRect, setPixelSize, isNative: () => !!user32 };
