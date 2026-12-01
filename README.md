@@ -13,7 +13,8 @@ Each window is frameless and locked to the video's shape, so there are no black 
 - Hover controls: back, new window, pin on top, play/pause and step buttons in the middle, seek bar, volume, captions, live chat panel, quality and speed, full screen.
 - Speed slider right on the bar: anything from 0.25x to 3x in 0.05 steps (1.05x if you like).
 - A video queue per window: Shift+Enter in the link box, the right-click menu or the browser extension adds to it, and the next video starts when one ends.
-- Watch parties: send a friend an invite and both Panes play the same video in step (play/pause, seeking, speed, the video and the queue are shared), with a chat panel, emoji reactions and a who's-here list.
+- Watch parties: send a friend an invite and both Panes play the same video in step (play/pause, seeking, speed, the video and the queue are shared). A party panel slides out beside the video with who's here, chat, emoji reactions and a pen to draw on the video that everyone sees.
+- Window magnets: drag one Pane window near another and they snap together; resize one next to another and it snaps to the same size.
 - Pin a window on top of a full-screen game; while pinned, Pane gets CPU and graphics priority so the video stays smooth.
 - Picks the highest available quality by default.
 - Drag the video to move the window (Windows Snap works); resize from any edge and the window keeps the video's shape.
@@ -21,6 +22,7 @@ Each window is frameless and locked to the video's shape, so there are no black 
 - Click and hold the video to play at 2x while held.
 - Paste or drop a link, or let Pane offer links you copy. Global hotkeys work when Pane isn't focused. Press `?` in a window for the full shortcut list.
 - Blocks the sites' ads by default (right-click, **Block ads**, to turn it off).
+- Updates itself: when a new release is out, an **Update** button appears at the top right; one click installs it and Pane restarts with the same videos.
 - Optional browser extension that adds **Open in Pane** to the right-click menu on video thumbnails.
 
 ## Requirements

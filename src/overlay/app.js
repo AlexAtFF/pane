@@ -9,6 +9,7 @@ import { keymap, comboOf, GLOBAL_LABELS } from './shortcuts.js';
 import { createHistory } from './history.js';
 import { createAccounts } from './accounts.js';
 import { createParty } from './party.js';
+import { createDraw } from './draw.js';
 
 const pane = window.pane;
 const body = document.body;
@@ -305,6 +306,9 @@ function rest() {
     hideTimer = setTimeout(rest, 500);
     return;
   }
+  // A flash queued while the controls were up must not play now that they go (it was hidden
+  // behind them; its animation would only start here, showing a stale pause icon / volume).
+  $('#bezel').classList.remove('show');
   body.classList.remove('ui');
   body.classList.add('idle');
   hideTip();
@@ -484,6 +488,12 @@ const BEZEL_ICONS = { back: 'back10', forward: 'forward10', pin: 'pinOn' };
 
 function flash(name, text) {
   const bezel = $('#bezel');
+  // While the hover controls are up they are the feedback and the flash is hidden (styles.css);
+  // queuing it would make it play later, when the mouse leaves.
+  if (getComputedStyle(bezel).display === 'none') {
+    bezel.classList.remove('show');
+    return;
+  }
   $('.bezel-icon').replaceChildren(icon(BEZEL_ICONS[name] || name));
   $('.bezel-text').textContent = text || '';
   bezel.classList.toggle('has-text', !!text);
@@ -579,9 +589,6 @@ function renderPopover() {
       const checked = s.qualityPref !== 'auto' && (q.key === s.qualityPref || q.key.split('|')[0] === s.qualityPref.split('|')[0]);
       rows.push(menuRow({ label: q.label, checked, onClick: choose('setQuality', q.key) }));
     }
-  } else if (menu.view === 'party') {
-    if (!ctx.party.active) return closePopover();
-    rows.push(...party.popoverRows(menuRow, closePopover));
   } else if (menu.view === 'queue') {
     rows.push(menuRow({ label: `Up next · ${ctx.queue.length}`, head: true, onClick: closePopover }));
     ctx.queue.forEach((q, index) => rows.push(queueRow(q, index)));
@@ -636,12 +643,9 @@ function queueRow(q, index) {
   return row;
 }
 
-function toggleParty(anchor) {
-  if (!popover.hidden && menu.view === 'party') return closePopover();
-  menu.view = 'party';
-  menu.anchor = anchor;
-  renderPopover();
-  wake();
+/** The party button: slide the party panel out beside the video, or back in. */
+function toggleParty() {
+  party.toggleChat();
 }
 
 function toggleQueue(anchor) {
@@ -919,7 +923,7 @@ $('#history-back').addEventListener('click', () => closePalette());
 const history = createHistory({ pane, ctx, onOpen: closePalette });
 const accounts = createAccounts({ pane, ctx, modal, toast: showToast });
 const party = createParty({ pane, ctx, modal, onChange: () => render() });
-$('#pc-close').append(icon('close'));
+const draw = createDraw({ pane });
 $('.hold-arrows').append(icon('next'));
 let lastNote = null;
 
@@ -962,16 +966,22 @@ pane.on('party', (view) => {
   } else next.noteAt = ctx.party.noteAt;
   lastNote = next.note || null;
   party.set(next);
-  if (!popover.hidden && menu.view === 'party') renderPopover();
 });
 pane.on('party-chat', (m) => party.onChat(m));
 pane.on('party-react', (r) => party.onReact(r));
+pane.on('party-draw', (d) => draw.onRemote(d));
+pane.on('draw-tool', (t) => draw.setTool(t));
+pane.on('draw-undo', () => draw.undo());
 pane.on('queue', (queue) => {
   ctx.queue = Array.isArray(queue) ? queue : [];
   if (!popover.hidden && menu.view === 'queue') {
     if (ctx.queue.length) renderPopover();
     else closePopover();
   }
+  render();
+});
+pane.on('update', (update) => {
+  ctx.update = update;
   render();
 });
 pane.on('config', (cfg) => {
@@ -1006,6 +1016,8 @@ async function boot() {
     ctx.w = init.win;
     ctx.accounts = init.accounts || {};
     ctx.queue = init.queue || [];
+    ctx.update = init.update || null;
+    draw.setTool(init.drawTool);
     party.set(init.party);
     if (init.pendingInvite) party.openBox('join', init.pendingInvite);
     setState(init.state);

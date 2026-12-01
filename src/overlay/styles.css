@@ -355,6 +355,65 @@ body.has-error #bottom {
   background: #e5484d;
 }
 
+/* ---- update button (top right, only while a newer Pane is waiting) ---------- */
+
+.update-btn {
+  --p: 0;
+  position: relative;
+  overflow: hidden;
+  height: 30px;
+  margin-right: 6px;
+  padding: 0 12px 0 9px;
+  border-radius: 15px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: #0b1220;
+  background: var(--accent);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+  transition: filter 0.12s ease;
+}
+
+.update-btn::before {
+  /* download progress */
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform-origin: left;
+  transform: scaleX(var(--p));
+  background: rgba(255, 255, 255, 0.35);
+  transition: transform 0.2s linear;
+}
+
+.update-btn > * {
+  position: relative;
+}
+
+.update-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.update-label {
+  min-width: 52px; /* "Update", "45%" and "Installing…" don't shift the buttons beside it */
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-btn:hover:not(.is-busy) {
+  filter: brightness(1.1);
+}
+
+.update-btn.is-busy {
+  cursor: progress;
+}
+
+.update-btn.has-error {
+  background: #f5b84a;
+}
+
 /* ---- centre controls: back / play-pause / forward, on hover like the rest ------ */
 
 #center {
@@ -2016,4 +2075,47 @@ body.rate-held #hold-rate {
 
 body.rate-held #surface {
   cursor: default;
+}
+
+/* ---- watch party drawing (draw.js) ------------------------------------------------ */
+
+#draw {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  pointer-events: none;
+}
+
+body.drawing #draw {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+#draw-hint {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  z-index: 6;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 14px;
+  background: rgba(15, 15, 18, 0.78);
+  border: 1px solid var(--pen, #ff4d4d);
+  font-size: 12px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+body.drawing #draw-hint {
+  opacity: 1;
+}
+
+/* while drawing, the top bar's middle stays clear for the hint */
+body.drawing #top::before {
+  display: none;
 }

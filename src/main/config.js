@@ -45,6 +45,8 @@ const DEFAULTS = {
   // Watch party: the name others see (asked the first time you start or join one).
   party: { name: '' },
   blockAds: true, // skip the sites' ads (also in the right-click menu); see src/main/adblock.js
+  windowMagnets: true, // Pane windows snap together and match sizes when dragged close (src/main/magnet.js)
+  checkForUpdates: true, // look for a newer Pane on GitHub at start-up (src/main/updater.js)
   clipboardWatch: true, // offer to play YouTube and Twitch links you copy
   // Hotkeys that work even when Pane is not focused. They act on the window you
   // used last. Each action takes a list of Electron accelerators; use [] to turn one off.

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
+    <title>Watch party</title>
+    <link rel="stylesheet" href="side.css" />
+  </head>
+  <!-- The watch party panel: its own view beside the video (PlayerWindow.toggleSide), sliding
+       out of the window's right edge. Who's here, drawing tools, reactions and chat. -->
+  <body>
+    <header class="head">
+      <span class="title">Watch party</span>
+      <span class="count"></span>
+      <span class="spacer"></span>
+      <button class="icon-btn" id="close" type="button" tabindex="-1" title="Hide panel"></button>
+    </header>
+
+    <section class="members"></section>
+
+    <section class="draw">
+      <div class="label">Draw on the video <span class="hint">everyone sees it</span></div>
+      <div class="draw-row">
+        <button class="icon-btn pen" id="pen" type="button" tabindex="-1" title="Pen (Esc to stop)"></button>
+        <div class="swatches"></div>
+        <span class="spacer"></span>
+        <button class="icon-btn" id="undo" type="button" tabindex="-1" title="Undo my last line (Ctrl+Z)"></button>
+        <button class="icon-btn" id="clear" type="button" tabindex="-1" title="Clear the drawing for everyone"></button>
+      </div>
+    </section>
+
+    <section class="reacts"></section>
+
+    <section class="chat">
+      <div class="chat-list"></div>
+      <input id="say" type="text" maxlength="500" placeholder="Say something…" spellcheck="false" autocomplete="off" />
+    </section>
+
+    <footer class="foot">
+      <button class="text-btn" id="invite" type="button" tabindex="-1"></button>
+      <span class="spacer"></span>
+      <button class="text-btn danger" id="leave" type="button" tabindex="-1">Leave</button>
+    </footer>
+
+    <script type="module" src="side.js"></script>
+  </body>
+</html>

@@ -14,6 +14,7 @@ function show(pw, manager) {
   const pageLink = provider && s.id ? provider.link(s.id) : null;
   const copied = clip.readLink();
   const hint = (accelerator) => ({ accelerator, registerAccelerator: false });
+  const update = require('./updater').view();
 
   const template = [
     { label: 'Back to start', enabled: !!pw.source, ...hint('Backspace'), click: () => pw.unload() },
@@ -34,7 +35,7 @@ function show(pw, manager) {
     { label: 'Start watch party…', visible: !pw.party, click: () => pw.toOverlay('ui', { action: 'party-start' }) },
     { label: 'Join watch party…', visible: !pw.party, click: () => pw.toOverlay('ui', { action: 'party-join' }) },
     { label: 'Copy party invite', visible: !!pw.party, click: () => require('./commands').commands['party:copy'](pw) },
-    { label: 'Party chat', visible: !!pw.party, click: () => pw.toOverlay('ui', { action: 'party-chat' }) },
+    { label: 'Party panel (chat, drawing)', type: 'checkbox', checked: pw.sideOpen, visible: !!pw.party, click: () => pw.toggleSide() },
     { label: pw.party && pw.party.isHost ? 'End watch party' : 'Leave watch party', visible: !!pw.party, click: () => pw.party && pw.party.leave() },
     { type: 'separator' },
     { label: 'Always on top', type: 'checkbox', checked: w.pinned, ...hint('T'), click: () => pw.togglePin() },
@@ -59,6 +60,7 @@ function show(pw, manager) {
       checked: adblock.enabled(),
       click: () => config.set('blockAds', !adblock.enabled()), // main.js reloads what is playing
     },
+    { label: `Install update (Pane ${update.version})…`, visible: update.status === 'available', click: () => manager.installUpdate() },
     { label: 'Accounts…', click: () => pw.toOverlay('ui', { action: 'accounts' }) },
     { label: 'Keyboard shortcuts', ...hint('?'), click: () => pw.toOverlay('ui', { action: 'shortcuts' }) },
     { label: 'Edit settings…', click: () => shell.openPath(config.path()) },

@@ -26,6 +26,7 @@ const clip = require('./clipboard-watch');
 const accounts = require('./accounts');
 const adblock = require('./adblock');
 const priority = require('./priority');
+const updater = require('./updater');
 const party = require('./party');
 const history = require('./history');
 const providers = require('./providers');
@@ -48,6 +49,8 @@ function unwrap(arg) {
   }
 }
 const linkFromArgs = (argv) => argv.map((a) => providers.parse(unwrap(a))).find(Boolean) || null;
+// Every link on the command line (an update restarts Pane with the videos that were open).
+const linksFromArgs = (argv) => argv.map((a) => providers.parse(unwrap(a))).filter(Boolean);
 // pane://queue?url=<link> (the extension's "Add to Pane queue") adds instead of playing.
 const wantsQueue = (argv) => argv.some((a) => typeof a === 'string' && /^pane:\/\/queue\b/i.test(a));
 
@@ -100,6 +103,7 @@ const manager = {
     const clean = this.rememberPartyName(name);
     if (pw.party) pw.party.end(null);
     pw.party = new party.Party(pw, { role: 'host', name: clean });
+    pw.toggleSide(true);
   },
 
   /** Join the party an invite points to, in this window. */
@@ -111,6 +115,7 @@ const manager = {
     if (pw.party) pw.party.end(null);
     pw.pendingInvite = null;
     pw.party = new party.Party(pw, { role: 'guest', name: clean, hostId });
+    pw.toggleSide(true);
     return undefined;
   },
 
@@ -128,6 +133,14 @@ const manager = {
       pw.pendingInvite = invite;
       pw.toOverlay('ui', { action: 'party-join', invite });
     }
+  },
+
+  /** Other Pane windows a window can stick to (magnet.js); none when magnets are off. */
+  magnetRects(pw) {
+    if (config.get().windowMagnets === false) return [];
+    return [...this.windows]
+      .filter((o) => o !== pw && !o.destroyed && o.win.isVisible() && !o.win.isMinimized() && !o.win.isMaximized() && !o.win.isFullScreen())
+      .map((o) => o.win.getBounds());
   },
 
   /** A pinned window gets the PC's attention ahead of whatever it is sitting on (priority.js). */
@@ -191,6 +204,24 @@ const manager = {
     if (!pw) return;
     if (pw.source && pw.source.provider === link.provider && link.id && (pw.state.id === link.id || pw.source.id === link.id)) return;
     pw.toOverlay('toast', { kind: 'link', url: link.url, site: providers.get(link.provider).label });
+  },
+
+  // ---- updates ------------------------------------------------------------------
+
+  /** Install the waiting update; Pane restarts with the videos that are open now. */
+  installUpdate() {
+    const reopen = [];
+    for (const pw of this.windows) {
+      const s = pw.state;
+      if (pw.destroyed || !pw.source || !pw.provider || !s.id) continue;
+      // A stream that can be rewound might be watched behind live: reloading it would jump to
+      // the live point (spoilers), so it is left out. Twitch live can't be rewound anyway.
+      if (s.isLive && s.seekEnd > s.seekStart) continue;
+      const at = s.isLive || s.kind === 'clip' ? 0 : Math.floor(s.time || 0);
+      const link = pw.provider.link(s.id, at);
+      if (link) reopen.push(link);
+    }
+    return updater.install({ reopen, quit: () => app.quit() });
   },
 
   copyLink(pw, atTime) {
@@ -440,7 +471,10 @@ if (!app.requestSingleInstanceLock()) {
     await manager.refreshAccounts();
     applyConfig(cfg);
     config.onChange(applyConfig);
-    manager.create(linkFromArgs(process.argv.slice(1)));
+    const links = linksFromArgs(process.argv.slice(1));
+    manager.create(links[0] || null);
+    for (const link of links.slice(1)) manager.create(link);
+    if (cfg.checkForUpdates !== false) updater.start((view) => manager.broadcast('update', view));
 
     // Development hook: PANE_PROBE=<script> runs a script with access to the app (see probe/).
     if (process.env.PANE_PROBE) {

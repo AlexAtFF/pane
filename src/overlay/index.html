@@ -11,6 +11,9 @@
     <div id="surface"></div>
     <!-- Solid backdrop while there is no picture (start screen, loading, errors). -->
     <div id="veil"></div>
+    <!-- Watch party drawing on the video (draw.js); takes the mouse only while the pen is on. -->
+    <canvas id="draw"></canvas>
+    <div id="draw-hint" aria-hidden="true">Drawing · Esc to stop · Ctrl+Z to undo</div>
 
     <div id="spinner" aria-hidden="true"></div>
     <!-- while the video is held down: playing at 2x (app.js startHold) -->
@@ -69,15 +72,11 @@
       </div>
     </section>
 
-    <!-- Watch party (party.js): waiting note, floating reactions, chat bubbles, chat panel. -->
+    <!-- Watch party (party.js): waiting note, floating reactions, chat bubbles. The panel with
+         who's here, chat and the drawing tools is its own view beside the video (side.html). -->
     <div id="party-wait" aria-live="polite"></div>
     <div id="party-floats" aria-hidden="true"></div>
     <div id="party-bubbles"></div>
-    <aside id="party-chat" hidden>
-      <div class="pc-head"><span>Party chat</span><button class="btn" id="pc-close" type="button" tabindex="-1" data-tip="Close"></button></div>
-      <div class="pc-list"></div>
-      <input id="pc-input" type="text" maxlength="500" placeholder="Say something…" spellcheck="false" autocomplete="off" />
-    </aside>
 
     <div id="toasts"></div>
     <div id="popover" hidden></div>

@@ -1,5 +1,6 @@
-// Watch party UI: the start/join box, the party popover rows (who's here, reactions),
-// the chat panel, chat bubbles, floating reactions and "Waiting for Sam".
+// Watch party UI over the video: the start/join box, chat bubbles, floating reactions and
+// "Waiting for Sam". Who's here, the chat itself and the drawing tools are in the party panel
+// that slides out beside the video (side.html / side.js, its own view).
 // The party itself runs in the main process (src/main/party.js); this only shows it.
 // Everything shown here came from other people's PCs: text goes in with textContent only.
 
@@ -17,13 +18,10 @@ function button(label, className, onClick) {
  * @param {{pane: object, ctx: object, modal: object, onChange: Function}} deps
  */
 export function createParty({ pane, ctx, modal, onChange }) {
-  const chatPanel = $('#party-chat');
-  const chatList = $('.pc-list');
-  const chatInput = $('#pc-input');
   const bubbles = $('#party-bubbles');
   const floats = $('#party-floats');
   let state = { active: false };
-  let chatOpen = false;
+  const panelOpen = () => !!(ctx.w && ctx.w.sideOpen);
 
   // ---- start / join box ----------------------------------------------------------------
 
@@ -87,34 +85,13 @@ export function createParty({ pane, ctx, modal, onChange }) {
     requestAnimationFrame(() => (nameField.value && inviteField && !inviteField.value ? inviteField : nameField).focus());
   }
 
-  // ---- popover rows ---------------------------------------------------------------------
+  // ---- the party panel (side.html) -------------------------------------------------------
 
-  /** Rows for the party popover (who's here, reactions, actions). `row` is app.js's menuRow. */
-  function popoverRows(row, close) {
-    const rows = [];
-    const n = state.members ? state.members.length : 0;
-    rows.push(row({ label: state.connecting ? 'Watch party · connecting…' : `Watch party · ${n}`, head: true, onClick: close }));
-    for (const m of state.members || []) {
-      const item = el('div', 'menu-row party-member');
-      item.append(el('span', `pm-dot${m.stuck ? ' stuck' : ''}`));
-      item.append(el('span', 'pm-name', m.name));
-      const tags = [m.me ? 'you' : '', m.host ? 'host' : '', m.stuck ? 'loading…' : ''].filter(Boolean).join(' · ');
-      if (tags) item.append(el('span', 'pm-tag', tags));
-      rows.push(item);
-    }
-    const reacts = el('div', 'party-reacts');
-    for (const emoji of state.reactions || []) {
-      const b = button(emoji, 'pr-btn', () => pane.send('party:react', { emoji }));
-      reacts.append(b);
-    }
-    rows.push(reacts);
-    rows.push(row({ label: chatOpen ? 'Hide chat' : 'Chat', onClick: () => { toggleChat(); close(); } }));
-    rows.push(row({ label: 'Copy invite link', onClick: () => { pane.send('party:copy'); close(); } }));
-    rows.push(row({ label: state.host ? 'End watch party' : 'Leave watch party', onClick: () => { pane.send('party:leave'); close(); } }));
-    return rows;
+  /** Open / close / toggle the panel beside the video. */
+  function toggleChat(force) {
+    pane.send('side:toggle', typeof force === 'boolean' ? { open: force } : {});
+    if (force !== false) bubbles.replaceChildren();
   }
-
-  // ---- chat -------------------------------------------------------------------------------
 
   function chatLine(m) {
     const line = el('div', `pc-msg${m.me ? ' me' : ''}`);
@@ -122,46 +99,10 @@ export function createParty({ pane, ctx, modal, onChange }) {
     return line;
   }
 
-  function renderChat() {
-    chatList.replaceChildren(...(state.chat || []).map(chatLine));
-    chatList.scrollTop = chatList.scrollHeight;
-  }
-
-  function toggleChat(force) {
-    chatOpen = typeof force === 'boolean' ? force : !chatOpen;
-    if (!state.active) chatOpen = false;
-    chatPanel.hidden = !chatOpen;
-    document.body.classList.toggle('party-chat-open', chatOpen);
-    if (chatOpen) {
-      bubbles.replaceChildren();
-      renderChat();
-      chatInput.focus();
-    } else chatInput.blur();
-    onChange();
-  }
-
-  chatInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      const text = chatInput.value.trim();
-      if (text) pane.send('party:chat', { text });
-      chatInput.value = '';
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      toggleChat(false);
-    }
-  });
-  $('#pc-close').addEventListener('click', () => toggleChat(false));
-
-  /** A new message: into the panel, or as a bubble for a few seconds while the panel is closed. */
+  /** A new message: the panel shows it; while the panel is closed it pops up as a bubble. */
   function onChat(m) {
     state.chat = [...(state.chat || []), m].slice(-50);
-    if (chatOpen) {
-      chatList.append(chatLine(m));
-      chatList.scrollTop = chatList.scrollHeight;
-      return;
-    }
-    if (m.me) return;
+    if (panelOpen() || m.me) return;
     const b = chatLine(m);
     b.classList.add('bubble');
     bubbles.append(b);
@@ -186,14 +127,10 @@ export function createParty({ pane, ctx, modal, onChange }) {
     const was = state.active;
     state = next && next.active ? next : { active: false };
     ctx.party = state;
-    if (!state.active && was) {
-      toggleChat(false);
-      bubbles.replaceChildren();
-    }
+    if (!state.active && was) bubbles.replaceChildren();
     const waiting = state.active && state.waitingFor && state.waitingFor.length ? state.waitingFor : null;
     document.body.classList.toggle('party-waiting', !!waiting);
     $('#party-wait').textContent = waiting ? `Waiting for ${waiting.join(', ')}…` : '';
-    if (chatOpen) renderChat();
     onChange();
   }
 
@@ -202,9 +139,8 @@ export function createParty({ pane, ctx, modal, onChange }) {
     onChat,
     onReact,
     openBox,
-    popoverRows,
     toggleChat,
-    isChatOpen: () => chatOpen,
+    isChatOpen: panelOpen,
     get: () => state,
   };
 }

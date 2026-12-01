@@ -43,6 +43,7 @@ const commands = {
     else pw.load(source);
   },
   reload: (pw) => pw.reload(),
+  'update:install': (_pw, _payload, manager) => manager.installUpdate(),
   'rate-hold': (pw, { on }) => pw.holdRate(!!on),
   'queue:add': (pw, { input }) => pw.enqueue(String(input || '')),
   'party:start': (pw, { name }, manager) => manager.startParty(pw, String(name || '')),
@@ -50,6 +51,15 @@ const commands = {
   'party:leave': (pw) => pw.party && pw.party.leave(),
   'party:chat': (pw, { text }) => pw.party && pw.party.say(String(text || '')),
   'party:react': (pw, { emoji }) => pw.party && pw.party.react(String(emoji || '')),
+  // The party panel (src/overlay/side.html) and drawing on the video.
+  'side:toggle': (pw, { open }) => pw.toggleSide(typeof open === 'boolean' ? open : undefined),
+  'draw:tool': (pw, tool) => pw.setDrawTool({ ...pw.drawTool, ...tool }),
+  draw: (pw, msg) => {
+    if (!pw.party) return;
+    if (msg && msg.op === 'clear') pw.toOverlay('party-draw', { op: 'clear' }); // the panel's button: clear here too
+    pw.party.draw(msg);
+  },
+  'draw:undo': (pw) => pw.toOverlay('draw-undo'),
   'party:copy': (pw) => {
     if (!pw.party) return;
     require('electron').clipboard.writeText(pw.party.invite());
@@ -95,6 +105,8 @@ const queries = {
     queue: pw.queueState(),
     party: pw.party ? pw.party.view() : { active: false },
     pendingInvite: pw.pendingInvite || null,
+    update: require('./updater').view(),
+    drawTool: pw.drawTool,
     accounts: { ...manager.accounts },
     historyTab: manager.historyTab,
   }),
@@ -110,6 +122,7 @@ const queries = {
     } catch {}
     return { name: party.savedName(), invite: party.parseInvite(text) && /^pane:\/\/party\//i.test(text) ? text : null };
   },
+  'side:init': (pw) => ({ party: pw.party ? pw.party.view() : { active: false }, drawTool: pw.drawTool, config: publicConfig() }),
   history: (_pw, { provider }) => (providers.get(provider) ? history.list(provider) : []),
   // Sign-in brought over from the user's browser (see accounts.js importCookies).
   'import-signin': (_pw, { provider, text }, manager) => manager.importSignIn(String(provider), String(text || '')),

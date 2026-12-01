@@ -4,7 +4,8 @@
 //   page     the video site's real page (YouTube watch page, Twitch player page),
 //            restyled so only the <video> shows
 //   overlay  Pane's own transparent UI (src/overlay), drawn on top, takes all input
-//   chat     the site's live chat, docked on the right when open
+//   side     the watch party panel (src/overlay/side.html), slides out on the right
+//   chat     the site's live chat, docked on the right when open (right of the party panel)
 //
 // The site's page is never clicked or typed into; it is driven through the
 // provider's agent.js and reports back through providers/preload.js. Everything
@@ -15,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const drag = require('./native-drag');
+const magnet = require('./magnet');
 const providers = require('./providers');
 const history = require('./history');
 const adblock = require('./adblock');
@@ -22,6 +24,11 @@ const { PARTITION, getSession } = require('./accounts');
 
 const OVERLAY_PRELOAD = path.join(__dirname, '..', 'overlay', 'preload.js');
 const OVERLAY_HTML = path.join(__dirname, '..', 'overlay', 'index.html');
+const SIDE_HTML = path.join(__dirname, '..', 'overlay', 'side.html');
+const SIDE_WIDTH = 300;
+const SLIDE_MS = 170;
+// What the party panel hears besides the overlay (toOverlay forwards these).
+const SIDE_CHANNELS = new Set(['party', 'party-chat', 'party-react', 'draw-tool', 'config', 'win']);
 const ICON = path.join(__dirname, '..', '..', 'assets', 'icon.png');
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
@@ -104,6 +111,13 @@ class PlayerWindow {
     this.chatOpen = false;
     this.chatUrl = null;
     this.chatWidth = clamp(num(cfg.chat.width, 340), 240, 640);
+    // Watch party panel: its own view, right of the video (the window grows to make room).
+    this.sideView = null;
+    this.sideOpen = false;
+    this.sideWidth = SIDE_WIDTH;
+    this.shownPx = 0; // width of the panels as drawn right now (moves during a slide)
+    this.slide = null; // the running slide animation
+    this.drawTool = { on: false, color: 0 }; // pen state, shared by overlay and panel
     this.audio = { volume: clamp(num(cfg.playback.startVolume, 1), 0, 1), muted: !!cfg.playback.startMuted };
     this.quality = cfg.playback.quality || 'auto';
     this.rate = 1; // playback speed; kept for every video this window plays
@@ -159,7 +173,7 @@ class PlayerWindow {
     win.on('resize', () => this.layout());
     win.on('resized', () => {
       this.sizing = null;
-      if (!this.chatOpen) this.tidyShape();
+      if (!this.chatW()) this.tidyShape();
       this.manager.rememberSize(this.videoSize());
     });
     win.on('focus', () => {
@@ -214,7 +228,29 @@ class PlayerWindow {
       else if (edge.includes('right')) x = from.x;
       if (edge.includes('top')) y = from.y + from.height - height;
       else if (edge.includes('bottom')) y = from.y;
-      win.setBounds({ x, y, width, height });
+      // Magnets: stay stuck to a neighbouring Pane, and take its size when close (magnet.js).
+      const others = this.manager.magnetRects(this);
+      const out = others.length
+        ? magnet.snapResize(
+            { x, y, width, height },
+            from,
+            edge,
+            others,
+            (h) => Math.round((h - f.h) * this.ratio) + cw + f.w,
+            (w) => Math.round((w - f.w - cw) / this.ratio) + f.h,
+          )
+        : { x, y, width, height };
+      win.setBounds(out);
+    });
+    // Magnets while moving: edges near another Pane window jump to touch it (magnet.js).
+    win.on('will-move', (event, next) => {
+      if (win.isFullScreen() || win.isMaximized()) return;
+      const others = this.manager.magnetRects(this);
+      if (!others.length) return;
+      const p = magnet.snapMove(next, others);
+      if (p.x === next.x && p.y === next.y) return;
+      event.preventDefault();
+      win.setBounds({ x: p.x, y: p.y, width: next.width, height: next.height });
     });
     win.on('closed', () => this.dispose());
   }
@@ -224,7 +260,8 @@ class PlayerWindow {
     if (this.party) this.party.leave();
     this.destroyed = true;
     clearTimeout(this.loadTimer);
-    for (const view of [this.page, this.chatView, this.overlay]) {
+    if (this.slide) clearInterval(this.slide.timer);
+    for (const view of [this.page, this.chatView, this.sideView, this.overlay]) {
       try {
         if (view && !view.webContents.isDestroyed()) view.webContents.close();
       } catch {}
@@ -238,6 +275,7 @@ class PlayerWindow {
     if (this.destroyed) return;
     const wc = this.overlay.webContents;
     if (!wc.isDestroyed()) wc.send(`pane:${channel}`, data);
+    if (this.sideView && SIDE_CHANNELS.has(channel) && !this.sideView.webContents.isDestroyed()) this.sideView.webContents.send(`pane:${channel}`, data);
   }
 
   winState() {
@@ -248,6 +286,7 @@ class PlayerWindow {
       fullscreen: win.isFullScreen(),
       focused: win.isFocused(),
       chatOpen: this.chatOpen,
+      sideOpen: this.sideOpen,
     };
   }
 
@@ -585,8 +624,9 @@ class PlayerWindow {
 
   // ---- size & shape -----------------------------------------------------------
 
+  /** Width of everything right of the video: the party panel and the live chat. */
   chatW() {
-    return this.chatOpen ? this.chatWidth : 0;
+    return (this.sideOpen ? this.sideWidth : 0) + (this.chatOpen ? this.chatWidth : 0);
   }
 
   /** Windows keeps a hairline of non-client frame even on frameless windows. */
@@ -596,20 +636,25 @@ class PlayerWindow {
     return { w: Math.max(0, b.width - c.width), h: Math.max(0, b.height - c.height) };
   }
 
-  /** Size of the picture itself (window minus chat panel). */
+  /** Size of the picture itself (window minus the panels). */
   videoSize() {
     const c = this.win.getContentBounds();
-    return { width: c.width - this.chatW(), height: c.height };
+    return { width: c.width - this.shownPx, height: c.height };
   }
 
   layout() {
     if (this.destroyed) return;
     const { width, height } = this.win.getContentBounds();
-    const cw = this.chatOpen ? Math.min(this.chatWidth, Math.max(0, width - 160)) : 0;
-    const area = { x: 0, y: 0, width: Math.max(1, width - cw), height: Math.max(1, height) };
+    // During a slide shownPx moves between the old and new panel width; the panels keep their
+    // full width and the window's edge uncovers them, so they slide out from behind the video.
+    const cw = Math.min(this.shownPx, Math.max(0, width - 160));
+    const vw = Math.max(1, width - cw);
+    const area = { x: 0, y: 0, width: vw, height: Math.max(1, height) };
     if (this.page) this.page.setBounds(area);
     this.overlay.setBounds(area);
-    if (this.chatView) this.chatView.setBounds({ x: width - cw, y: 0, width: cw, height });
+    const sideW = this.sideView && (this.sideOpen || this.slide) ? this.sideWidth : 0;
+    if (this.sideView) this.sideView.setBounds({ x: vw, y: 0, width: Math.max(0, Math.min(sideW, width - vw)), height });
+    if (this.chatView) this.chatView.setBounds({ x: vw + (this.sideOpen ? this.sideWidth : 0), y: 0, width: this.chatWidth, height });
   }
 
   applyAspectLock() {
@@ -617,7 +662,7 @@ class PlayerWindow {
     const cw = this.chatW();
     const f = this.frame();
     win.setMinimumSize(this.minVideoWidth + cw + f.w, Math.round(this.minVideoWidth / this.ratio) + f.h);
-    win.setAspectRatio(this.chatOpen || win.isFullScreen() ? 0 : this.ratio);
+    win.setAspectRatio(cw || win.isFullScreen() ? 0 : this.ratio);
   }
 
   setRatio(ratio) {
@@ -727,19 +772,7 @@ class PlayerWindow {
     this.chatUrl = url;
     this.chatOpen = true;
     this.win.contentView.addChildView(view);
-    this.applyAspectLock();
-    const win = this.win;
-    if (!win.isFullScreen() && !win.isMaximized()) {
-      // Grow sideways so the video keeps the size it had.
-      const b = win.getBounds();
-      const f = this.frame();
-      const area = screen.getDisplayMatching(b).workArea;
-      let vw = b.width - f.w;
-      if (vw + this.chatWidth + f.w > area.width) vw = area.width - this.chatWidth - f.w;
-      const height = Math.round(vw / this.ratio) + f.h;
-      this.placeWithin({ x: b.x, y: b.y, width: vw + this.chatWidth + f.w, height }, area);
-    }
-    this.layout();
+    this.fitPanels();
     this.sendWinState();
   }
 
@@ -755,17 +788,146 @@ class PlayerWindow {
       this.win.contentView.removeChildView(view);
       view.webContents.close();
     } catch {}
-    const win = this.win;
-    if (!win.isFullScreen() && !win.isMaximized()) {
-      const b = win.getBounds();
-      const f = this.frame();
-      const vw = Math.max(this.minVideoWidth, b.width - f.w - cw);
-      win.setBounds({ x: b.x, y: b.y, width: vw + f.w, height: Math.round(vw / this.ratio) + f.h });
-    }
-    this.applyAspectLock();
-    this.layout();
+    void cw;
+    this.fitPanels();
     this.sendWinState();
     this.overlay.webContents.focus();
+  }
+
+  // ---- panels on the right (party panel, live chat) -----------------------------------
+
+  /**
+   * Grow or shrink the window on its right edge so the open panels fit, keeping the video
+   * exactly where it is and the size it is (unless the screen runs out: then the window moves
+   * left / the video gets smaller, as little as needed). Animated: the panel slides out.
+   */
+  fitPanels(done) {
+    const win = this.win;
+    if (this.slide) {
+      clearInterval(this.slide.timer);
+      this.slide = null;
+    }
+    const total = this.chatW();
+    const finish = () => {
+      this.slide = null;
+      this.shownPx = total;
+      this.applyAspectLock();
+      this.layout();
+      if (done) done();
+    };
+    if (this.destroyed || win.isFullScreen() || win.isMaximized() || win.isMinimized()) return finish();
+    const b = win.getBounds();
+    const f = this.frame();
+    const area = screen.getDisplayMatching(b).workArea;
+    // Only the panels' width changes; the picture keeps its exact size...
+    const to = { x: b.x, y: b.y, width: b.width + total - this.shownPx, height: b.height };
+    // Opening from nothing: remember the exact window, and go back to exactly that when every
+    // panel is closed again (if the window wasn't resized meanwhile), so rounding between
+    // screen and window pixels never makes the video creep.
+    if (!this.shownPx && total) this.panelBase = { width: b.width, height: b.height, shown: total };
+    else if (!total && this.panelBase) {
+      const base = this.panelBase;
+      if (Math.abs(b.width - this.shownPx - base.width) <= 4 && Math.abs(b.height - base.height) <= 4) {
+        to.width = base.width;
+        to.height = base.height;
+      }
+      this.panelBase = null;
+    }
+    if (!QUIET && to.width > area.width) {
+      // ...unless the screen is too narrow for both: then the picture gets smaller.
+      const vw = Math.max(this.minVideoWidth, area.width - total - f.w);
+      to.width = vw + total + f.w;
+      to.height = Math.round(vw / this.ratio) + f.h;
+    }
+    if (!QUIET && to.x + to.width > area.x + area.width) to.x = Math.max(area.x, area.x + area.width - to.width);
+    const from = { ...b, shown: this.shownPx };
+    // No aspect lock or minimum size in the way while the width changes.
+    win.setAspectRatio(0);
+    win.setMinimumSize(1, 1);
+    const started = Date.now();
+    const slide = {};
+    const step = () => {
+      if (this.destroyed || this.slide !== slide) return;
+      const k = Math.min(1, (Date.now() - started) / SLIDE_MS);
+      const e = 1 - (1 - k) ** 3; // ease out
+      const lerp = (a, z) => Math.round(a + (z - a) * e);
+      this.shownPx = lerp(from.shown, total);
+      win.setBounds({ x: lerp(from.x, to.x), y: lerp(from.y, to.y), width: lerp(from.width, to.width), height: lerp(from.height, to.height) });
+      this.layout();
+      if (k >= 1) {
+        clearInterval(slide.timer);
+        finish();
+      }
+    };
+    this.slide = slide;
+    slide.timer = setInterval(step, 12);
+    step();
+    return undefined;
+  }
+
+  /** The watch party panel (src/overlay/side.html): open, close or toggle. */
+  toggleSide(force) {
+    const open = typeof force === 'boolean' ? force : !this.sideOpen;
+    if (open && !this.party) return;
+    if (open === this.sideOpen) return;
+    if (open) {
+      if (!this.sideView) this.createSide();
+      this.sideOpen = true;
+      this.fitPanels();
+    } else {
+      this.sideOpen = false;
+      this.fitPanels();
+      this.overlay.webContents.focus();
+    }
+    this.sendWinState();
+  }
+
+  createSide() {
+    const view = new WebContentsView({
+      webPreferences: { preload: OVERLAY_PRELOAD, sandbox: true, contextIsolation: true },
+    });
+    view.setBackgroundColor('#141417');
+    const wc = view.webContents;
+    wc.on('will-navigate', (e) => e.preventDefault());
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.loadFile(SIDE_HTML);
+    this.sideView = view;
+    this.manager.overlays.set(wc.id, this); // its commands are handled like the overlay's
+    // Below the live chat view (if any), so a slide uncovers it from behind the video's edge.
+    const kids = this.win.contentView.children;
+    const at = this.chatView ? kids.indexOf(this.chatView) : -1;
+    if (at >= 0) this.win.contentView.addChildView(view, at);
+    else this.win.contentView.addChildView(view);
+  }
+
+  /** The party is over: close the panel and drop its page. */
+  dropSide() {
+    this.setDrawTool({ on: false });
+    if (!this.sideView) return;
+    const view = this.sideView;
+    const remove = () => {
+      if (this.sideOpen || this.sideView !== view) return;
+      this.sideView = null;
+      this.manager.overlays.delete(view.webContents.id);
+      try {
+        this.win.contentView.removeChildView(view);
+        view.webContents.close();
+      } catch {}
+      this.layout();
+    };
+    if (this.sideOpen) {
+      this.sideOpen = false;
+      this.fitPanels(remove);
+      this.sendWinState();
+    } else remove();
+  }
+
+  /** Pen on/off and colour; the overlay draws, the panel shows the buttons. */
+  setDrawTool(next) {
+    const on = !!(next && next.on) && !!this.party;
+    const color = next && Number.isInteger(next.color) && next.color >= 0 && next.color < 8 ? next.color : this.drawTool.color;
+    this.drawTool = { on, color };
+    this.toOverlay('draw-tool', this.drawTool);
   }
 }
 

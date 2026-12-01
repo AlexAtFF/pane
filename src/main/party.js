@@ -14,7 +14,12 @@
 //     they drift (a nudge in speed for small gaps, a seek for big ones);
 //   - report when they are stuck (loading, buffering, an ad being removed). While anyone is
 //     stuck the host pauses everyone ("Waiting for Sam"), for up to WAIT_LIMIT.
-// Chat, reactions and the member list go through the host too.
+// Chat, reactions, drawings on the video and the member list go through the host too.
+//
+// Drawing: a stroke is { id, c (colour 0-7), w (size 0-2), p: [x, y, x, y, ...] } with x/y as
+// fractions of the picture (0..1), so it lands on the same spot whatever size each window is.
+// A stroke arrives in pieces while it is drawn ('seg'). The host keeps everything drawn on the
+// current video (sent to people who join later) and forgets it when the video changes.
 //
 // Everything that arrives from another PC is untrusted: validate() checks every message,
 // links only ever go through providers.parse, and text is length-capped (the overlay shows
@@ -39,6 +44,10 @@ const NUDGE_STOP = 0.12; // ...until it is this close
 const NUDGE_GAIN = 0.15; // speed change per second of gap (1 s behind: 15% faster)
 const NUDGE_MIN = 0.04;
 const NUDGE_MAX = 0.2;
+const DRAW_MAX_STROKES = 400;
+const DRAW_MAX_POINTS = 40000; // x/y pairs kept, all strokes together
+const DRAW_SEG_POINTS = 64; // x/y pairs in one 'seg'
+const DRAW_STROKE_POINTS = 3000; // x/y pairs in one stroke
 
 const parties = new Set();
 let ipcWired = false;
@@ -46,6 +55,26 @@ let ipcWired = false;
 const now = () => Date.now();
 const clampText = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '');
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** A drawing message from anywhere -> a clean one, or null. */
+function cleanDraw(m, maxPairs = DRAW_SEG_POINTS) {
+  if (!m || typeof m !== 'object') return null;
+  const op = m.op;
+  if (op === 'clear') return { op };
+  const id = typeof m.id === 'string' && /^[A-Za-z0-9:_-]{1,40}$/.test(m.id) ? m.id : null;
+  if (!id) return null;
+  if (op === 'del') return { op, id };
+  if (op !== 'seg') return null;
+  if (!Array.isArray(m.p) || m.p.length < 2 || m.p.length > maxPairs * 2 || m.p.length % 2) return null;
+  const p = [];
+  for (const v of m.p) {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < -0.05 || v > 1.05) return null;
+    p.push(Math.round(v * 10000) / 10000);
+  }
+  const c = Number.isInteger(m.c) && m.c >= 0 && m.c < 8 ? m.c : 0;
+  const w = Number.isInteger(m.w) && m.w >= 0 && m.w < 3 ? m.w : 1;
+  return { op, id, c, w, p };
+}
 
 /** "pane://party/abc123" (or just the code) -> host peer id, or null. */
 function parseInvite(text) {
@@ -88,6 +117,9 @@ class Party {
     this.memberList = []; // what everyone sees: [{ id, name, host, stuck }]
     this.chat = []; // last 50: { from, text, ts }
     this.note = null; // { text, at } "Sam paused"
+    this.strokes = new Map(); // host: id -> { id, c, w, p } drawn on the current video
+    this.drawKey = null; // host: the video those strokes belong to
+    this.shortIds = new Map(); // host: peer id -> short tag for stroke ids
     this.timers = [];
 
     // host: the shared state
@@ -195,7 +227,7 @@ class Party {
       for (let i = 2; taken.has(name); i++) name = `${clampText(msg.name, 21) || 'Guest'} ${i}`;
       this.members.set(from, { name, stuckSince: 0 });
       this.refreshMembers();
-      this.send(from, { type: 'welcome', you: from, name, chat: this.chat.slice(-30), queue: this.queueItems() });
+      this.send(from, { type: 'welcome', you: from, name, chat: this.chat.slice(-30), queue: this.queueItems(), strokes: [...this.strokes.values()] });
       this.broadcastState(true);
       return;
     }
@@ -236,6 +268,9 @@ class Party {
       case 'queue-op':
         this.queueOp(msg);
         break;
+      case 'draw':
+        this.hostDraw(this.tagFor(from), msg, from);
+        break;
       default:
     }
   }
@@ -248,6 +283,10 @@ class Party {
         this.myId = String(msg.you || this.myId);
         this.chat = Array.isArray(msg.chat) ? msg.chat.map(cleanChat).filter(Boolean).slice(-50) : [];
         this.setQueue(msg.queue);
+        if (Array.isArray(msg.strokes)) {
+          const strokes = msg.strokes.slice(0, DRAW_MAX_STROKES).map((s) => cleanDraw({ ...s, op: 'seg' }, DRAW_STROKE_POINTS)).filter(Boolean);
+          this.pw.toOverlay('party-draw', { op: 'all', strokes });
+        }
         this.toast('Joined the watch party');
         this.push();
         break;
@@ -286,6 +325,11 @@ class Party {
       case 'note':
         this.setNote(clampText(msg.text, 80));
         break;
+      case 'draw': {
+        const d = cleanDraw(msg);
+        if (d) this.pw.toOverlay('party-draw', d);
+        break;
+      }
       case 'queue':
         this.setQueue(msg.items);
         break;
@@ -444,6 +488,11 @@ class Party {
     const key = JSON.stringify([st.key, st.playing, st.waiting, st.rate]);
     if (!force && key === this.lastBroadcastKey) return;
     this.lastBroadcastKey = key;
+    if (st.key !== this.drawKey) {
+      // A different video: what was drawn belonged to the old one.
+      if (this.drawKey !== null && this.strokes.size) this.hostDraw('h', { op: 'clear' }, null);
+      this.drawKey = st.key;
+    }
     this.send('*', st);
     this.push();
   }
@@ -669,6 +718,56 @@ class Party {
     this.pw.toOverlay('party-chat', { ...m, me: m.from === this.name });
   }
 
+  // ---- drawing on the video ---------------------------------------------------------------
+
+  /** The local user drew (overlay -> commands.js 'draw'). */
+  draw(msg) {
+    const d = cleanDraw(msg);
+    if (!d) return;
+    if (this.isHost) this.hostDraw('h', d, null, true);
+    else this.send(this.hostId, { type: 'draw', ...d });
+  }
+
+  /** Host: a short tag per member, so everyone's stroke ids stay apart. */
+  tagFor(peer) {
+    if (!this.shortIds.has(peer)) this.shortIds.set(peer, `g${this.shortIds.size + 1}`);
+    return this.shortIds.get(peer);
+  }
+
+  /** Host: keep and pass on a drawing message. `fromMe` = the host's own (already on screen). */
+  hostDraw(tag, msg, from, fromMe = false) {
+    const d = cleanDraw(msg);
+    if (!d) return;
+    let out = d;
+    if (d.op === 'clear') this.strokes.clear();
+    else {
+      const id = `${tag}:${d.id}`.slice(0, 40);
+      out = { ...d, id };
+      if (d.op === 'del') this.strokes.delete(id);
+      else {
+        const s = this.strokes.get(id);
+        if (s) {
+          if (s.p.length < DRAW_STROKE_POINTS * 2) s.p.push(...d.p.slice(0, DRAW_STROKE_POINTS * 2 - s.p.length));
+        }
+        else this.strokes.set(id, { id, c: d.c, w: d.w, p: [...d.p] });
+        this.trimStrokes();
+      }
+    }
+    // Whoever drew it already has it on screen; everyone else gets it.
+    if (!fromMe) this.pw.toOverlay('party-draw', out);
+    this.send('*', { type: 'draw', ...out }, from || undefined);
+  }
+
+  trimStrokes() {
+    let points = 0;
+    for (const s of this.strokes.values()) points += s.p.length / 2;
+    for (const [id, s] of this.strokes) {
+      if (this.strokes.size <= DRAW_MAX_STROKES && points <= DRAW_MAX_POINTS) break;
+      points -= s.p.length / 2;
+      this.strokes.delete(id);
+    }
+  }
+
   // ---- shared queue ---------------------------------------------------------------------
 
   queueItems() {
@@ -769,6 +868,8 @@ class Party {
     if (this.pw.party === this) this.pw.party = null;
     if (!this.pw.destroyed) {
       this.pw.toOverlay('party', { active: false });
+      this.pw.toOverlay('party-draw', { op: 'clear' });
+      this.pw.dropSide();
       if (text) this.toast(text);
     }
   }

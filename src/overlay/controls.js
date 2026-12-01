@@ -13,7 +13,7 @@
 // Controls that aren't a plain icon button supply mount(api) -> element and
 // update(element, ctx); `tick(element, api)` runs every frame while the UI is visible.
 //
-// ctx = { s: player state (a provider agent.js snapshot), w: window state, cfg, accounts, queue, party }
+// ctx = { s: player state (a provider agent.js snapshot), w: window state, cfg, accounts, queue, party, update }
 
 import { el, fmt, dragFraction } from './util.js';
 import { icon } from './icons.js';
@@ -115,6 +115,34 @@ export const controls = [
   },
 
   // ---- top right --------------------------------------------------------------
+  // A newer Pane is on GitHub (src/main/updater.js): one click downloads it, swaps it in and
+  // restarts with the same videos. Only there while an update is waiting.
+  {
+    id: 'update',
+    slot: 'top-right',
+    show: ({ update }) => !!update && update.status !== 'none',
+    mount(api) {
+      const button = el('button', 'update-btn');
+      button.type = 'button';
+      button.tabIndex = -1;
+      button.append(icon('download'), el('span', 'update-label', 'Update'));
+      button.addEventListener('click', () => api.send('update:install'));
+      return button;
+    },
+    update(button, { update }) {
+      const busy = update.status === 'downloading' || update.status === 'installing';
+      button.classList.toggle('is-busy', busy);
+      button.classList.toggle('has-error', !!update.error);
+      button.style.setProperty('--p', String(update.status === 'downloading' ? update.progress || 0 : update.status === 'installing' ? 1 : 0));
+      button.querySelector('.update-label').textContent =
+        update.status === 'downloading' ? `${Math.floor((update.progress || 0) * 100)}%` : update.status === 'installing' ? 'Installing…' : 'Update';
+      button.dataset.tip = update.error
+        ? `${update.error}. Click to try again`
+        : busy
+          ? `Getting Pane ${update.version}…`
+          : `Pane ${update.version} is out: install and restart (open videos come back)`;
+    },
+  },
   {
     id: 'pin',
     slot: 'top-right',
@@ -324,9 +352,9 @@ export const controls = [
     id: 'party',
     slot: 'right',
     icon: 'party',
-    tip: ({ party }) => (party.connecting ? 'Watch party (connecting…)' : `Watch party (${party.members.length})`),
+    tip: ({ party, w }) => (w.sideOpen ? 'Hide the party panel' : party.connecting ? 'Watch party (connecting…)' : `Watch party (${party.members.length}): chat, drawing`),
     show: ({ party }) => !!(party && party.active),
-    active: () => true,
+    active: ({ w }) => !!w.sideOpen,
     run: (api, element) => api.toggleParty(element),
     update(button, { party }) {
       button.dataset.count = String((party.members || []).length || '…');
