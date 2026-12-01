@@ -243,17 +243,126 @@ class PlayerWindow {
         : { x, y, width, height };
       win.setBounds(out);
     });
-    // Magnets while moving: edges near another Pane window jump to touch it (magnet.js).
+    // Magnets while moving: edges near another Pane window jump to touch it (magnet.js), with a
+    // click and a glow when it catches; let go and the window takes that window's size.
+    // Only the position changes during the drag, and in screen pixels: setBounds re-rounds the
+    // whole rectangle at 125% / 175% display scales, which made the size creep while snapped.
     win.on('will-move', (event, next) => {
       if (win.isFullScreen() || win.isMaximized()) return;
-      const others = this.manager.magnetRects(this);
-      if (!others.length) return;
-      const p = magnet.snapMove(next, others);
-      if (p.x === next.x && p.y === next.y) return;
+      const others = this.manager.magnetWindows(this);
+      if (!others.length) return this.setSnap(null);
+      const p = magnet.snapMove(next, others.map((o) => o.win.getBounds()));
+      if (p.x === next.x && p.y === next.y) return this.setSnap(null);
+      const at = { ...next, x: p.x, y: p.y };
+      const target = others.map((o) => ({ o, side: magnet.touching(at, o.win.getBounds()) })).find((t) => t.side);
       event.preventDefault();
-      win.setBounds({ x: p.x, y: p.y, width: next.width, height: next.height });
+      if (!this.movePixelsTo(at, target)) win.setBounds(at);
+      this.setSnap(target || null);
+    });
+    win.on('moved', () => {
+      const snap = this.snap;
+      this.snap = null;
+      if (snap && !snap.o.destroyed) this.matchNeighbour(snap.o, snap.side);
     });
     win.on('closed', () => this.dispose());
+  }
+
+  // ---- magnets (magnet.js) ---------------------------------------------------------------
+
+  /** Put the window at `at` (DIPs) in exact pixels, flush against the window it snapped to. */
+  movePixelsTo(at, target) {
+    const mine = drag.pixelRect(this.win);
+    if (!mine) return false;
+    const px = screen.dipToScreenRect(this.win, at);
+    let { x, y } = px;
+    const R = target ? drag.pixelRect(target.o.win) : null;
+    if (R) {
+      const r = target.o.win.getBounds();
+      const side = target.side;
+      if (side === 'right') x = R.x + R.width;
+      if (side === 'left') x = R.x - mine.width;
+      if (side === 'below') y = R.y + R.height;
+      if (side === 'above') y = R.y - mine.height;
+      if (side === 'right' || side === 'left') {
+        if (at.y === r.y) y = R.y;
+        else if (at.y + at.height === r.y + r.height) y = R.y + R.height - mine.height;
+      } else if (at.x === r.x) x = R.x;
+      else if (at.x + at.width === r.x + r.width) x = R.x + R.width - mine.width;
+    }
+    return drag.setPixelPosition(this.win, x, y);
+  }
+
+  /** The snap target changed while dragging: a click and a glow when it catches. */
+  setSnap(target) {
+    const key = target ? `${target.o.win.id}:${target.side}` : null;
+    const was = this.snap ? `${this.snap.o.win.id}:${this.snap.side}` : null;
+    this.snap = target;
+    if (!key || key === was) return;
+    const opposite = { right: 'left', left: 'right', below: 'above', above: 'below' };
+    // the edge that touches: my left edge when I'm to the right of it, and so on
+    const mySide = { right: 'left', left: 'right', below: 'top', above: 'bottom' }[target.side];
+    this.toOverlay('magnet', { edge: mySide, sound: true });
+    target.o.toOverlay('magnet', { edge: { right: 'left', left: 'right', below: 'top', above: 'bottom' }[opposite[target.side]], sound: false });
+  }
+
+  /**
+   * Dropped against another Pane window: take its size (its height side by side, its width
+   * stacked; the video keeps its own shape, so two 16:9 videos end up exactly the same), staying
+   * flush with it. Animated, in pixels.
+   */
+  matchNeighbour(o, side) {
+    const win = this.win;
+    const mine = drag.pixelRect(win);
+    const R = drag.pixelRect(o.win);
+    if (!mine || !R || win.isFullScreen() || win.isMaximized()) return;
+    const scale = screen.getDisplayMatching(win.getBounds()).scaleFactor || 1;
+    const f = this.frame();
+    const fw = Math.round(f.w * scale);
+    const fh = Math.round(f.h * scale);
+    const panels = Math.round(this.chatW() * scale);
+    let W;
+    let H;
+    if (Math.abs(this.ratio - o.ratio) < 0.01 && this.chatW() === o.chatW()) {
+      // same shape of video and the same panels: simply the same window, to the pixel
+      W = R.width;
+      H = R.height;
+    } else if (side === 'right' || side === 'left') {
+      H = R.height;
+      W = Math.round((H - fh) * this.ratio) + panels + fw;
+    } else {
+      W = R.width;
+      H = Math.round((W - fw - panels) / this.ratio) + fh;
+    }
+    let x = mine.x;
+    let y = mine.y;
+    if (side === 'right') x = R.x + R.width;
+    if (side === 'left') x = R.x + 0 - W;
+    if (side === 'below') y = R.y + R.height;
+    if (side === 'above') y = R.y - H;
+    if (side === 'right' || side === 'left') y = R.y;
+    else x = R.x;
+    const to = { x, y, width: W, height: H };
+    if (Math.abs(W - mine.width) <= 1 && Math.abs(H - mine.height) <= 1 && x === mine.x && y === mine.y) return;
+    win.setAspectRatio(0);
+    win.setMinimumSize(1, 1);
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (this.destroyed) return clearInterval(timer);
+      const k = Math.min(1, (Date.now() - started) / 180);
+      const e = 1 - (1 - k) ** 3;
+      const lerp = (a, z) => Math.round(a + (z - a) * e);
+      drag.setPixelBounds(win, { x: lerp(mine.x, to.x), y: lerp(mine.y, to.y), width: lerp(mine.width, to.width), height: lerp(mine.height, to.height) });
+      this.layout();
+      if (k >= 1) {
+        clearInterval(timer);
+        this.applyAspectLock();
+        // the lock may trim a pixel to its own idea of the video's shape; same size wins here
+        drag.setPixelBounds(win, to);
+        this.layout();
+        this.manager.rememberSize(this.videoSize());
+      }
+      return undefined;
+    }, 12);
   }
 
   dispose() {

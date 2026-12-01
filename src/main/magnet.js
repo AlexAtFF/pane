@@ -99,4 +99,16 @@ function snapResize(next, from, edge, others, widthFor, heightFor) {
   return b;
 }
 
-module.exports = { snapMove, snapResize, SNAP, SIZE_SNAP };
+/**
+ * Is `b` touching `r`, and on which side of it? 'right' = b is to the right of r, and so on;
+ * null if they don't touch. `slack` = how many pixels apart still counts as touching.
+ */
+function touching(b, r, slack = 1) {
+  if (Math.abs(b.x - right(r)) <= slack && overlapY(b, r) > 0) return 'right';
+  if (Math.abs(right(b) - r.x) <= slack && overlapY(b, r) > 0) return 'left';
+  if (Math.abs(b.y - bottom(r)) <= slack && overlapX(b, r) > 0) return 'below';
+  if (Math.abs(bottom(b) - r.y) <= slack && overlapX(b, r) > 0) return 'above';
+  return null;
+}
+
+module.exports = { snapMove, snapResize, touching, SNAP, SIZE_SNAP };

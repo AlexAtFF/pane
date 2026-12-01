@@ -579,20 +579,10 @@ body.history-open #center {
 .vol-fill {
   position: absolute;
   inset: 0;
-  background: #fff;
   transform-origin: left;
-  transform: scaleX(min(var(--vol, 1), 0.6667));
-}
-
-/* past 100%: the part of the bar from the mark on runs from white to red (the louder, the redder) */
-.vol-over {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 66.67%;
-  right: 0;
-  background: linear-gradient(to right, #fff, #ffb199 45%, #ff3b30);
-  clip-path: inset(0 calc((1 - var(--over, 0)) * 100%) 0 0);
+  transform: scaleX(var(--vol, 1));
+  /* white up to 100%; past it the whole bar goes yellow, orange, red (controls.js heat()) */
+  background: var(--vol-colour, #fff);
 }
 
 /* the 100% mark */
@@ -609,11 +599,11 @@ body.history-open #center {
 }
 
 .volume.is-over .vol-thumb {
-  background: color-mix(in srgb, #ff3b30 calc(var(--over, 0) * 100%), #fff);
+  background: var(--vol-colour, #fff);
 }
 
 .volume.is-over > .btn {
-  color: color-mix(in srgb, #ff6a5c calc(var(--over, 0) * 100%), #fff);
+  color: var(--vol-colour, #fff);
 }
 
 .vol-thumb {
@@ -2229,4 +2219,54 @@ body.drawing #draw-hint {
 /* while drawing, the top bar's middle stays clear for the hint */
 body.drawing #top::before {
   display: none;
+}
+
+/* ---- window magnets: glow along the edge that snapped (app.js 'magnet') ------------- */
+
+#snap-glow {
+  position: fixed;
+  z-index: 30;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(var(--glow-dir, to right), rgba(125, 176, 255, 0.95), rgba(125, 176, 255, 0.35) 35%, transparent);
+}
+
+#snap-glow[data-edge='left'],
+#snap-glow[data-edge='right'] {
+  top: 0;
+  bottom: 0;
+  width: 34px;
+}
+
+#snap-glow[data-edge='top'],
+#snap-glow[data-edge='bottom'] {
+  left: 0;
+  right: 0;
+  height: 34px;
+}
+
+#snap-glow[data-edge='left'] { left: 0; --glow-dir: to right; }
+#snap-glow[data-edge='right'] { right: 0; --glow-dir: to left; }
+#snap-glow[data-edge='top'] { top: 0; --glow-dir: to bottom; }
+#snap-glow[data-edge='bottom'] { bottom: 0; --glow-dir: to top; }
+
+#snap-glow.show {
+  animation: snap-glow 0.55s var(--ease) forwards;
+}
+
+@keyframes snap-glow {
+  0% { opacity: 0; transform: scale(1, 0.6); }
+  14% { opacity: 1; transform: scale(1, 1); }
+  100% { opacity: 0; transform: scale(1, 1); }
+}
+
+#snap-glow[data-edge='top'].show,
+#snap-glow[data-edge='bottom'].show {
+  animation-name: snap-glow-h;
+}
+
+@keyframes snap-glow-h {
+  0% { opacity: 0; transform: scale(0.6, 1); }
+  14% { opacity: 1; transform: scale(1, 1); }
+  100% { opacity: 0; transform: scale(1, 1); }
 }

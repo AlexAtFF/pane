@@ -106,4 +106,26 @@ function setPixelSize(win, width, height) {
   }
 }
 
-module.exports = { start, stop, styleWindow, pixelRect, setPixelSize, isNative: () => !!user32 };
+const SWP_NOSIZE = 0x0001;
+
+/** Move the window to (x, y) in pixels, size untouched. False if that isn't possible here. */
+function setPixelPosition(win, x, y) {
+  if (!user32) return false;
+  try {
+    return !!user32.SetWindowPos(hwndOf(win), 0, Math.round(x), Math.round(y), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  } catch {
+    return false;
+  }
+}
+
+/** Place and size the window in pixels. False if that isn't possible here. */
+function setPixelBounds(win, r) {
+  if (!user32) return false;
+  try {
+    return !!user32.SetWindowPos(hwndOf(win), 0, Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { start, stop, styleWindow, pixelRect, setPixelSize, setPixelPosition, setPixelBounds, isNative: () => !!user32 };

@@ -136,11 +136,13 @@ const manager = {
   },
 
   /** Other Pane windows a window can stick to (magnet.js); none when magnets are off. */
-  magnetRects(pw) {
+  magnetWindows(pw) {
     if (config.get().windowMagnets === false) return [];
-    return [...this.windows]
-      .filter((o) => o !== pw && !o.destroyed && o.win.isVisible() && !o.win.isMinimized() && !o.win.isMaximized() && !o.win.isFullScreen())
-      .map((o) => o.win.getBounds());
+    return [...this.windows].filter((o) => o !== pw && !o.destroyed && o.win.isVisible() && !o.win.isMinimized() && !o.win.isMaximized() && !o.win.isFullScreen());
+  },
+
+  magnetRects(pw) {
+    return this.magnetWindows(pw).map((o) => o.win.getBounds());
   },
 
   /** A pinned window gets the PC's attention ahead of whatever it is sitting on (priority.js). */

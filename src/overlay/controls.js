@@ -24,8 +24,24 @@ const hasVideo = ({ s }) => !!s.source && !s.loading && !s.error;
 export const RATE_MIN = 0.25;
 export const RATE_MAX = 3;
 export const RATE_STEP = 0.05;
-// Volume goes to 150% (like VLC); past the mark at 100% the bar turns from white to red.
+// Volume goes to 150% (like VLC). Past the mark at 100% the whole bar changes colour with it,
+// like a fighting game's damage percentage: white, yellow, orange, red at 150%.
 export const VOLUME_MAX = 1.5;
+const HEAT = [
+  [0, [255, 255, 255]],
+  [0.35, [255, 222, 64]],
+  [0.7, [255, 140, 26]],
+  [1, [255, 42, 32]],
+];
+/** 0 (100%) .. 1 (150%) -> an rgb() colour along white, yellow, orange, red. */
+function heat(t) {
+  let i = 1;
+  while (i < HEAT.length - 1 && t > HEAT[i][0]) i++;
+  const [t0, a] = HEAT[i - 1];
+  const [t1, b] = HEAT[i];
+  const k = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
+  return `rgb(${a.map((v, j) => Math.round(v + (b[j] - v) * k)).join(', ')})`;
+}
 const fractionOf = (rate) => (Math.min(Math.max(rate, RATE_MIN), RATE_MAX) - RATE_MIN) / (RATE_MAX - RATE_MIN);
 /** Slider position to speed: whole 0.05 steps, and a little pull towards 1x so it is easy to find. */
 function rateAt(f) {
@@ -212,7 +228,7 @@ export const controls = [
       button.addEventListener('click', () => api.toggleMute(false));
       const slider = el('div', 'vol-slider');
       slider.append(el('div', 'vol-track'), el('div', 'vol-mark'), el('div', 'vol-thumb'));
-      slider.firstChild.append(el('div', 'vol-fill'), el('div', 'vol-over'));
+      slider.firstChild.append(el('div', 'vol-fill'));
       dragFraction(slider, {
         start: () => api.hold(true),
         // a little pull towards the 100% mark, so it is easy to land on
@@ -225,7 +241,8 @@ export const controls = [
     update(root, { s }) {
       const level = s.muted ? 0 : s.volume || 0;
       root.style.setProperty('--vol', String(Math.min(level, VOLUME_MAX) / VOLUME_MAX)); // where the thumb is (0..1 of the bar)
-      root.style.setProperty('--over', String(Math.max(0, Math.min(1, (level - 1) / (VOLUME_MAX - 1))))); // 0 at 100%, 1 at 150%
+      const over = Math.max(0, Math.min(1, (level - 1) / (VOLUME_MAX - 1))); // 0 at 100%, 1 at 150%
+      root.style.setProperty('--vol-colour', heat(over));
       root.classList.toggle('is-over', level > 1.001);
       const name = level === 0 ? 'mute' : level < 0.5 ? 'volumeLow' : 'volume';
       const button = root.firstChild;
