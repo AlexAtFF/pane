@@ -44,12 +44,22 @@ module.exports = async ({ app, manager }) => {
       } else if (c.op === 'chat-text') result = await D.inSide(pw, `[...document.querySelectorAll('.msg .text')].map((m) => m.textContent + ' [' + Math.round(m.getBoundingClientRect().height) + 'px]').join(' | ')`);
       else if (c.op === 'reacts') result = reacts.slice();
       else if (c.op === 'rename') {
+        // double-click my name, type a new one, pick a colour, then click somewhere else
         await D.inSide(pw, `document.querySelector('.member.me .name').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
-        await sleep(200);
-        const editing = await D.inSide(pw, `!!document.querySelector('.members input.rename')`);
-        await D.inSide(pw, `(() => { const f = document.querySelector('.members input.rename'); f.value = ${JSON.stringify(c.name)}; f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return 0; })()`);
+        await sleep(250);
+        const open = await D.inSide(pw, `!document.querySelector('#who').hidden && !!document.querySelector('#who .who-name')`);
+        await D.inSide(pw, `(() => { const f = document.querySelector('#who .who-name'); f.value = ${JSON.stringify(c.name)}; document.querySelectorAll('#who .who-colour')[${c.colourIndex}].click(); return 0; })()`);
+        await sleep(150);
+        await D.inSide(pw, `document.querySelector('.chat-list').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
         await sleep(1500);
-        result = { editing, myName: pw.party.name, panel: await D.inSide(pw, `[...document.querySelectorAll('.member')].map((m) => m.textContent).join(' | ')`), saved: require('../src/main/config').get().party.name };
+        result = { cardOpened: open, cardClosed: await D.inSide(pw, `document.querySelector('#who').hidden`), myName: pw.party.name, myColour: pw.party.color, panel: await D.inSide(pw, `[...document.querySelectorAll('.member')].map((m) => m.querySelector('.name').textContent + '(' + m.querySelector('.name').style.color + ')').join(' | ')`), saved: require('../src/main/config').get().party };
+      } else if (c.op === 'mouse') {
+        // move my mouse over the video (real input events into my overlay)
+        for (const [x, y] of c.path) {
+          pw.overlay.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(x * pw.overlay.getBounds().width), y: Math.round(y * pw.overlay.getBounds().height) });
+          await sleep(80);
+        }
+        await sleep(300);
       }
       P.write('ack.json', { n: c.n, result });
       if (c.op === 'quit') break;

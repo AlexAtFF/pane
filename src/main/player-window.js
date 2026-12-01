@@ -29,7 +29,7 @@ const SIDE_WIDTH = 300;
 const VOLUME_MAX = 1.5; // 150%: past 100% the page boosts the sound itself (agent-core.js)
 const SLIDE_MS = 170;
 // What the party panel hears besides the overlay (toOverlay forwards these).
-const SIDE_CHANNELS = new Set(['party', 'party-chat', 'party-react', 'draw-tool', 'config', 'win']);
+const SIDE_CHANNELS = new Set(['party', 'party-chat', 'party-react', 'party-prefs', 'draw-tool', 'config', 'win']);
 const ICON = path.join(__dirname, '..', '..', 'assets', 'icon.png');
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
@@ -119,6 +119,7 @@ class PlayerWindow {
     this.shownPx = 0; // width of the panels as drawn right now (moves during a slide)
     this.slide = null; // the running slide animation
     this.drawTool = { on: false, color: '#ff4d4d', size: 0.005, kind: 'pen', fade: 0 }; // drawing tool, shared by overlay and panel
+    this.partyPrefs = {}; // party member id -> { drawings: bool, cursor: bool } (what this window shows)
     this.audio = { volume: clamp(num(cfg.playback.startVolume, 1), 0, VOLUME_MAX), muted: !!cfg.playback.startMuted };
     this.quality = cfg.playback.quality || 'auto';
     this.rate = 1; // playback speed; kept for every video this window plays
@@ -1034,6 +1035,7 @@ class PlayerWindow {
   /** The party is over: close the panel and drop its page. */
   dropSide() {
     this.setDrawTool({ on: false });
+    this.setPartyPrefs({});
     if (!this.sideView) return;
     const view = this.sideView;
     const remove = () => {
@@ -1051,6 +1053,16 @@ class PlayerWindow {
       this.fitPanels(remove);
       this.sendWinState();
     } else remove();
+  }
+
+  /** Whose drawings and mouse pointer this window shows (party panel, a click on a name). */
+  setPartyPrefs(prefs) {
+    const next = {};
+    for (const [id, p] of Object.entries(prefs || {}).slice(0, 20)) {
+      if (typeof id === 'string' && id.length <= 64 && p && typeof p === 'object') next[id] = { drawings: p.drawings !== false, cursor: !!p.cursor };
+    }
+    this.partyPrefs = next;
+    this.toOverlay('party-prefs', next);
   }
 
   /** The drawing tool (on/off, pen / highlighter / eraser, colour, size, fading); the overlay

@@ -93,11 +93,89 @@ export function createParty({ pane, ctx, modal, onChange }) {
     if (force !== false) bubbles.replaceChildren();
   }
 
+  /** Someone's name colour (from the member list), or null. */
+  const colourOf = (name) => {
+    const m = (state.members || []).find((x) => x.name === name);
+    return m ? m.color : null;
+  };
+
   function chatLine(m) {
     const line = el('div', `pc-msg${m.me ? ' me' : ''}`);
-    line.append(el('span', 'pc-from', m.from), el('span', 'pc-text', m.text));
+    const from = el('span', 'pc-from', m.from);
+    const c = colourOf(m.from);
+    if (c) from.style.color = c;
+    line.append(from, el('span', 'pc-text', m.text));
     return line;
   }
+
+  // ---- friends' mouse pointers over the video (only theirs who are ticked "See mouse") -------
+
+  const pointers = new Map(); // member id -> { node, timer }
+  let prefs = {};
+  const pointerBox = $('#party-pointers');
+
+  function dropPointer(id) {
+    const p = pointers.get(id);
+    if (!p) return;
+    clearTimeout(p.timer);
+    p.node.remove();
+    pointers.delete(id);
+  }
+
+  function onCursor(c) {
+    if (!c || !c.by) return;
+    if (c.gone || !(prefs[c.by] && prefs[c.by].cursor)) return dropPointer(c.by);
+    const member = (state.members || []).find((m) => m.id === c.by);
+    if (!member) return dropPointer(c.by);
+    let p = pointers.get(c.by);
+    if (!p) {
+      const node = el('div', 'party-pointer');
+      const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      arrow.setAttribute('viewBox', '0 0 16 20');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', 'M1.5 1.5 L1.5 16.5 L5.6 12.6 L8.4 18.6 L11 17.4 L8.3 11.6 L14 11.6 Z');
+      arrow.append(path);
+      node.append(arrow, el('span', 'pp-name'));
+      pointerBox.append(node);
+      p = { node, timer: 0 };
+      pointers.set(c.by, p);
+    }
+    p.node.style.setProperty('--c', member.color || '#9fd3ff');
+    p.node.querySelector('.pp-name').textContent = member.name;
+    p.node.style.transform = `translate(${c.x * window.innerWidth}px, ${c.y * window.innerHeight}px)`;
+    p.node.classList.remove('idle');
+    clearTimeout(p.timer);
+    p.timer = setTimeout(() => p.node.classList.add('idle'), 4000); // still for a while: fade it
+    return undefined;
+  }
+
+  function setPrefs(next) {
+    prefs = next || {};
+    for (const id of [...pointers.keys()]) if (!(prefs[id] && prefs[id].cursor)) dropPointer(id);
+  }
+
+  // My own pointer over the video goes to the party (~15x a second; 'gone' when it leaves).
+  let lastSent = 0;
+  let sendTimer = 0;
+  let pending = null;
+  const sendPointer = () => {
+    sendTimer = 0;
+    lastSent = Date.now();
+    if (pending) pane.send('party:cursor', pending);
+    pending = null;
+  };
+  document.addEventListener('pointermove', (e) => {
+    if (!state.active || state.connecting) return;
+    pending = { x: Math.round((e.clientX / window.innerWidth) * 10000) / 10000, y: Math.round((e.clientY / window.innerHeight) * 10000) / 10000 };
+    if (!sendTimer) sendTimer = setTimeout(sendPointer, Math.max(0, 66 - (Date.now() - lastSent)));
+  });
+  document.documentElement.addEventListener('pointerleave', () => {
+    if (!state.active) return;
+    clearTimeout(sendTimer);
+    sendTimer = 0;
+    pending = null;
+    pane.send('party:cursor', { gone: true });
+  });
 
   /** A new message: the panel shows it; while the panel is closed it pops up as a bubble. */
   function onChat(m) {
@@ -115,7 +193,10 @@ export function createParty({ pane, ctx, modal, onChange }) {
 
   function onReact({ emoji, from }) {
     const f = el('div', 'party-float');
-    f.append(el('span', 'pf-emoji', emoji), el('span', 'pf-from', from));
+    const who = el('span', 'pf-from', from);
+    const c = colourOf(from);
+    if (c) who.style.color = c;
+    f.append(el('span', 'pf-emoji', emoji), who);
     f.style.left = `${55 + Math.random() * 35}%`;
     floats.append(f);
     setTimeout(() => f.remove(), 2600);
@@ -127,7 +208,12 @@ export function createParty({ pane, ctx, modal, onChange }) {
     const was = state.active;
     state = next && next.active ? next : { active: false };
     ctx.party = state;
-    if (!state.active && was) bubbles.replaceChildren();
+    if (!state.active && was) {
+      bubbles.replaceChildren();
+      for (const id of [...pointers.keys()]) dropPointer(id);
+    }
+    // someone left: their pointer goes with them
+    for (const id of [...pointers.keys()]) if (!(state.members || []).some((m) => m.id === id)) dropPointer(id);
     const waiting = state.active && state.waitingFor && state.waitingFor.length ? state.waitingFor : null;
     document.body.classList.toggle('party-waiting', !!waiting);
     $('#party-wait').textContent = waiting ? `Waiting for ${waiting.join(', ')}…` : '';
@@ -138,6 +224,8 @@ export function createParty({ pane, ctx, modal, onChange }) {
     set,
     onChat,
     onReact,
+    onCursor,
+    setPrefs,
     openBox,
     toggleChat,
     isChatOpen: panelOpen,

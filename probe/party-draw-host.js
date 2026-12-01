@@ -193,9 +193,37 @@ module.exports = async ({ app, manager }) => {
     await D.inSide(pw, `document.querySelector('#say').value = ''`);
 
     // ---- the guest renames themself by double-clicking their name ----
-    log('guest rename', await ask({ op: 'rename', name: 'Sam' }));
+    log('guest rename', await ask({ op: 'rename', name: 'Sam', colourIndex: 4 }));
     await sleep(500);
-    log('host sees', { members: pw.party.memberList.map((m) => m.name), note: pw.party.note && pw.party.note.text });
+    log('host sees', { members: pw.party.memberList.map((m) => `${m.name} ${m.color}`), note: pw.party.note && pw.party.note.text, chatNameColour: await D.inSide(pw, `[...document.querySelectorAll('.msg .from')].map((f) => f.textContent + ' ' + f.style.color).join(' | ')`) });
+
+    // ---- click the guest's name: their card; tick "See mouse"; they move their mouse ----
+    const { inOverlay } = require('./lib');
+    await D.inSide(pw, `[...document.querySelectorAll('.member .name')].find((n) => n.textContent === 'Sam').click()`);
+    await sleep(250);
+    const friendCard = await D.inSide(pw, `JSON.stringify({ open: !document.querySelector('#who').hidden, title: document.querySelector('#who .who-title').textContent, boxes: [...document.querySelectorAll('#who .who-check')].map((r) => r.textContent + '=' + r.querySelector('input').checked) })`);
+    await ask({ op: 'mouse', path: [[0.2, 0.2], [0.4, 0.3]] });
+    const beforeTick = await inOverlay(pw, `document.querySelectorAll('.party-pointer').length`);
+    await D.inSide(pw, `[...document.querySelectorAll('#who .who-check input')][1].click()`);
+    await sleep(300);
+    await ask({ op: 'mouse', path: [[0.3, 0.4], [0.5, 0.5], [0.6, 0.55]] });
+    const pointer = await inOverlay(pw, `JSON.stringify([...document.querySelectorAll('.party-pointer')].map((p) => { const r = p.getBoundingClientRect(); return { name: p.textContent, x: +(r.left / innerWidth).toFixed(2), y: +(r.top / innerHeight).toFixed(2), colour: getComputedStyle(p.querySelector('.pp-name')).backgroundColor }; }))`);
+    log('friend card', JSON.parse(friendCard), { pointersBeforeTicking: beforeTick, pointersAfter: JSON.parse(pointer), prefs: pw.partyPrefs });
+    await D.composite(pw, 'friend-pointer');
+
+    // ---- untick "See drawings": the guest's new lines don't show here; tick again: they do ----
+    await D.inSide(pw, `[...document.querySelectorAll('#who .who-check input')][0].click()`);
+    await sleep(300);
+    const inkBefore = (await D.inked(pw)).alphaSum || 0;
+    await ask({ op: 'draw', color: '#3fcf8e', from: [0.1, 0.85], to: [0.5, 0.85] });
+    await sleep(700);
+    const inkHidden = (await D.inked(pw)).alphaSum || 0;
+    await D.inSide(pw, `[...document.querySelectorAll('#who .who-check input')][0].click()`);
+    await sleep(500);
+    const inkShown = (await D.inked(pw)).alphaSum || 0;
+    log('see drawings', { before: inkBefore, whileHidden: inkHidden, afterTickingAgain: inkShown, tags: await D.inSide(pw, `[...document.querySelectorAll('.member .tag')].map((t) => t.textContent).join(' | ')`) });
+    await D.inSide(pw, `document.querySelector('.chat-list').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
+
 
     // guest undoes their line; then the host clears everything
     await ask({ op: 'undo' });

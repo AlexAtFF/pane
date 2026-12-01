@@ -14,7 +14,10 @@
 //     they drift (a nudge in speed for small gaps, a seek for big ones);
 //   - report when they are stuck (loading, buffering, an ad being removed). While anyone is
 //     stuck the host pauses everyone ("Waiting for Sam"), for up to WAIT_LIMIT.
-// Chat, reactions, drawings on the video and the member list go through the host too.
+// Chat, reactions, drawings on the video, mouse pointers and the member list go through the host
+// too. Everyone has a name colour (picked in the party panel, else one handed out by the host).
+// A guest's own mouse over the video is sent ~15x a second ('cursor'); others choose in the
+// panel whether to see it (and whether to see that person's drawings) - that choice is local.
 //
 // Drawing: a stroke is { id, c (colour '#rrggbb'), s (line width, fraction of the picture's
 // height), t (0 pen, 1 highlighter, 2 eraser), f (seconds until it fades by itself, 0 = stays),
@@ -111,6 +114,15 @@ const inviteFor = (hostId) => `${INVITE_PREFIX}${hostId.replace(/^pane-/, '')}`;
 /** A source's identity, to tell whether two Panes are on the same video. */
 const keyOf = (source) => (source ? `${source.provider}:${source.id || source.url}` : null);
 
+// Name colours on offer in the panel (and handed out in this order to people who haven't picked one).
+const NAME_COLORS = ['#9fd3ff', '#3fcf8e', '#ffd43b', '#ff8a5c', '#ff6b9a', '#c77dff', '#5eead4', '#7db0ff', '#f97316', '#a3e635'];
+const cleanColor = (v) => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null);
+function savedColor() {
+  const p = config.get().party;
+  return (p && cleanColor(p.color)) || null;
+}
+const CURSOR_EVERY_MS = 45; // the host passes on at most ~20 pointer moves a second per person
+
 function savedName() {
   const p = config.get().party;
   return (p && clampText(p.name, 24)) || '';
@@ -136,6 +148,7 @@ class Party {
     this.name = clampText(name, 24) || 'Guest';
     this.hostId = this.isHost ? `pane-${crypto.randomBytes(8).toString('hex').slice(0, 10)}` : hostId;
     this.myId = null;
+    this.color = savedColor() || NAME_COLORS[0];
     this.connected = false;
     this.closed = false;
     this.members = new Map(); // host: peer id -> { name, stuckSince }
@@ -193,7 +206,7 @@ class Party {
         this.myId = String(data.id || '');
         if (this.isHost) {
           this.connected = true;
-          this.memberList = [{ id: this.myId, name: this.name, host: true, stuck: false }];
+          this.memberList = [{ id: this.myId, name: this.name, host: true, stuck: false, color: this.color }];
           this.timers.push(setInterval(() => this.heartbeat(), HEARTBEAT_MS));
           clipboard.writeText(this.invite());
           this.toast('Watch party started · invite link copied. Send it to your friends.');
@@ -203,7 +216,7 @@ class Party {
         break;
       case 'peer-joined':
         if (!this.isHost && data.peer === this.hostId) {
-          this.send(this.hostId, { type: 'hello', v: PROTOCOL, name: this.name });
+          this.send(this.hostId, { type: 'hello', v: PROTOCOL, name: this.name, color: savedColor() });
           this.timers.push(setInterval(() => this.ping(), 4000));
           this.timers.push(setInterval(() => this.reconcile(), 700));
           this.ping();
@@ -250,9 +263,11 @@ class Party {
       let name = clampText(msg.name, 24) || 'Guest';
       const taken = new Set([this.name, ...[...this.members.values()].map((m) => m.name)]);
       for (let i = 2; taken.has(name); i++) name = `${clampText(msg.name, 21) || 'Guest'} ${i}`;
-      this.members.set(from, { name, stuckSince: 0 });
+      const used = new Set([this.color, ...[...this.members.values()].map((m) => m.color)]);
+      const color = cleanColor(msg.color) || NAME_COLORS.find((c) => !used.has(c)) || NAME_COLORS[this.members.size % NAME_COLORS.length];
+      this.members.set(from, { name, color, stuckSince: 0, cursorAt: 0 });
       this.refreshMembers();
-      this.send(from, { type: 'welcome', you: from, name, chat: this.chat.slice(-30), queue: this.queueItems(), strokes: [...this.strokes.values()] });
+      this.send(from, { type: 'welcome', you: from, name, color, chat: this.chat.slice(-30), queue: this.queueItems(), strokes: [...this.strokes.values()] });
       this.broadcastState(true);
       return;
     }
@@ -294,14 +309,25 @@ class Party {
         this.queueOp(msg);
         break;
       case 'rename': {
-        const name = this.uniqueName(msg.name, member);
-        if (!name || name === member.name) break;
+        // a new name and/or a new colour
+        const name = msg.name != null ? this.uniqueName(msg.name, member) : member.name;
+        const color = cleanColor(msg.color) || member.color;
+        if (!name || (name === member.name && color === member.color)) break;
         const old = member.name;
         member.name = name;
+        member.color = color;
         this.renameInChat(old, name);
         this.refreshMembers();
-        this.send(from, { type: 'renamed', name });
-        this.noteAll(`${old} is now ${name}`);
+        this.send(from, { type: 'renamed', name, color });
+        if (old !== name) this.noteAll(`${old} is now ${name}`);
+        break;
+      }
+      case 'cursor': {
+        const t = now();
+        if (!msg.gone && t - member.cursorAt < CURSOR_EVERY_MS) break;
+        member.cursorAt = t;
+        const c = cleanCursor(msg);
+        if (c) this.relayCursor({ ...c, by: from }, from);
         break;
       }
       case 'draw':
@@ -317,10 +343,17 @@ class Party {
         this.connected = true;
         this.name = clampText(msg.name, 24) || this.name;
         this.myId = String(msg.you || this.myId);
+        if (cleanColor(msg.color)) this.color = cleanColor(msg.color);
         this.chat = Array.isArray(msg.chat) ? msg.chat.map(cleanChat).filter(Boolean).slice(-50) : [];
         this.setQueue(msg.queue);
         if (Array.isArray(msg.strokes)) {
-          const strokes = msg.strokes.slice(0, DRAW_MAX_STROKES).map((s) => cleanDraw({ ...s, op: 'seg' }, DRAW_STROKE_POINTS)).filter(Boolean);
+          const strokes = msg.strokes
+            .slice(0, DRAW_MAX_STROKES)
+            .map((s) => {
+              const d = cleanDraw({ ...s, op: 'seg' }, DRAW_STROKE_POINTS);
+              return d && typeof s.by === 'string' ? { ...d, by: s.by.slice(0, 64) } : d;
+            })
+            .filter(Boolean);
           this.pw.toOverlay('party-draw', { op: 'all', strokes });
         }
         this.toast('Joined the watch party');
@@ -334,7 +367,7 @@ class Party {
         break;
       case 'members':
         this.memberList = Array.isArray(msg.list)
-          ? msg.list.slice(0, 16).map((m) => ({ id: String(m.id || ''), name: clampText(m.name, 24), host: !!m.host, stuck: !!m.stuck }))
+          ? msg.list.slice(0, 16).map((m) => ({ id: String(m.id || '').slice(0, 64), name: clampText(m.name, 24), host: !!m.host, stuck: !!m.stuck, color: cleanColor(m.color) || NAME_COLORS[0] }))
           : [];
         this.push();
         break;
@@ -367,13 +400,23 @@ class Party {
           this.renameInChat(this.name, name);
           this.name = name;
           saveName(name);
-          this.push();
         }
+        const color = cleanColor(msg.color);
+        if (color) {
+          this.color = color;
+          saveColor(color);
+        }
+        this.push();
+        break;
+      }
+      case 'cursor': {
+        const c = cleanCursor(msg);
+        if (c && typeof msg.by === 'string') this.pw.toOverlay('party-cursor', { ...c, by: msg.by.slice(0, 64) });
         break;
       }
       case 'draw': {
         const d = cleanDraw(msg);
-        if (d) this.pw.toOverlay('party-draw', d);
+        if (d) this.pw.toOverlay('party-draw', typeof msg.by === 'string' ? { ...d, by: msg.by.slice(0, 64) } : d);
         break;
       }
       case 'queue':
@@ -615,8 +658,8 @@ class Party {
     if (!this.isHost) return;
     const t = now();
     this.memberList = [
-      { id: this.myId, name: this.name, host: true, stuck: false },
-      ...[...this.members.entries()].map(([id, m]) => ({ id, name: m.name, host: false, stuck: !!m.stuckSince && t - m.stuckSince > STUCK_AFTER_MS })),
+      { id: this.myId, name: this.name, host: true, stuck: false, color: this.color },
+      ...[...this.members.entries()].map(([id, m]) => ({ id, name: m.name, host: false, stuck: !!m.stuckSince && t - m.stuckSince > STUCK_AFTER_MS, color: m.color })),
     ];
     this.send('*', { type: 'members', list: this.memberList });
     this.push();
@@ -735,20 +778,40 @@ class Party {
   // ---- your name -------------------------------------------------------------------------
 
   /** Change the name the others see (double-click it in the party panel). */
-  rename(name) {
-    const clean = clampText(name, 24);
-    if (!clean || clean === this.name) return;
+  /** Change the name and/or colour the others see (double-click your name in the party panel). */
+  rename(name, color) {
+    const clean = clampText(name, 24) || this.name;
+    const col = cleanColor(color) || this.color;
+    if (clean === this.name && col === this.color) return;
     if (!this.isHost) {
-      this.send(this.hostId, { type: 'rename', name: clean }); // the host answers 'renamed'
+      this.send(this.hostId, { type: 'rename', name: clean, color: col }); // the host answers 'renamed'
       return;
     }
-    const unique = this.uniqueName(clean, null);
+    const unique = clean === this.name ? clean : this.uniqueName(clean, null);
     const old = this.name;
     this.name = unique;
+    this.color = col;
     saveName(unique);
+    saveColor(col);
     this.renameInChat(old, unique);
     this.refreshMembers();
-    this.noteAll(`${old} is now ${unique}`);
+    if (old !== unique) this.noteAll(`${old} is now ${unique}`);
+  }
+
+  // ---- mouse pointers ----------------------------------------------------------------------
+
+  /** My mouse over the video (x/y fractions of the picture), or gone (left the picture). */
+  cursor(msg) {
+    const c = cleanCursor(msg);
+    if (!c || !this.connected) return;
+    if (this.isHost) this.relayCursor({ ...c, by: this.myId }, null);
+    else this.send(this.hostId, { type: 'cursor', ...c });
+  }
+
+  /** Host: pass a pointer on to everyone but its owner. */
+  relayCursor(c, from) {
+    if (from) this.pw.toOverlay('party-cursor', c);
+    this.send('*', { type: 'cursor', ...c }, from || undefined);
   }
 
   /** Host: `wanted`, or "wanted 2" etc. if someone else already has it. `member` = who asks (null: the host). */
@@ -837,7 +900,10 @@ class Party {
         this.trimStrokes();
       }
     }
-    // Whoever drew it already has it on screen; everyone else gets it.
+    // Whoever drew it already has it on screen; everyone else gets it, with who drew it (each
+    // person can hide someone's drawings in the panel).
+    if (out.op !== 'clear') out = { ...out, by: from || this.myId };
+    if (out.op === 'seg' && this.strokes.has(out.id)) this.strokes.get(out.id).by = out.by;
     if (!fromMe) this.pw.toOverlay('party-draw', out);
     this.send('*', { type: 'draw', ...out }, from || undefined);
   }
@@ -912,7 +978,9 @@ class Party {
       host: this.isHost,
       invite: this.invite(),
       name: this.name,
-      members: this.memberList.map((m) => ({ name: m.name, host: m.host, me: m.name === this.name, stuck: m.stuck })),
+      members: this.memberList.map((m) => ({ id: m.id, name: m.name, color: m.color || NAME_COLORS[0], host: m.host, me: m.id ? m.id === this.myId : m.name === this.name, stuck: m.stuck })),
+      color: this.color,
+      colors: NAME_COLORS,
       waitingFor: waiting.filter((n) => n !== this.name),
       waitingForMe: waiting.includes(this.name),
       note: this.note && now() - this.note.at < 6000 ? this.note.text : null,
@@ -958,6 +1026,22 @@ class Party {
       if (text) this.toast(text);
     }
   }
+}
+
+/** Keep the name colour in settings, so it is the same next time. */
+function saveColor(color) {
+  const p = config.get().party || {};
+  if (p.color !== color) config.set('party', { ...p, color });
+}
+
+/** A pointer from anywhere -> { x, y } (fractions of the picture) or { gone: true }, or null. */
+function cleanCursor(m) {
+  if (!m || typeof m !== 'object') return null;
+  if (m.gone) return { gone: true };
+  const x = num(m.x);
+  const y = num(m.y);
+  if (x === null || y === null || x < -0.05 || x > 1.05 || y < -0.05 || y > 1.05) return null;
+  return { x: Math.round(x * 10000) / 10000, y: Math.round(y * 10000) / 10000 };
 }
 
 /** Keep the party name in settings, so it is the default next time. */

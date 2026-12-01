@@ -16,7 +16,7 @@
       <button class="icon-btn" id="close" type="button" tabindex="-1" title="Hide panel"></button>
     </header>
 
-    <!-- double-click your own name to change it -->
+    <!-- double-click your own name to change it and its colour; click a friend's for what to show of them -->
     <section class="members"></section>
 
     <section class="draw">
@@ -53,6 +53,10 @@
       <span class="spacer"></span>
       <button class="text-btn danger" id="leave" type="button" tabindex="-1">Leave</button>
     </footer>
+
+    <!-- a person's card: your name and colour (double-click your name), or for a friend
+         (click their name) whether to see their drawings and their mouse (side.js) -->
+    <div id="who" hidden></div>
 
     <!-- colour picker: saturation/brightness square, hue bar, hex, quick colours (side.js) -->
     <div id="cpick" hidden>

@@ -51,7 +51,10 @@ const commands = {
   'party:leave': (pw) => pw.party && pw.party.leave(),
   'party:chat': (pw, { text }) => pw.party && pw.party.say(String(text || '')),
   'party:react': (pw, { emoji }) => pw.party && pw.party.react(String(emoji || '')),
-  'party:rename': (pw, { name }) => pw.party && pw.party.rename(String(name || '')),
+  'party:rename': (pw, { name, color }) => pw.party && pw.party.rename(String(name || ''), color),
+  'party:cursor': (pw, msg) => pw.party && pw.party.cursor(msg),
+  // Per window: whose drawings / pointer to show ({ id: { drawings, cursor } }); kept until the party ends.
+  'party:prefs': (pw, prefs) => pw.setPartyPrefs(prefs),
   // An emoji put into a chat message from the picker counts towards the favourites too.
   'party:emoji-used': (pw, { emoji }) => {
     if (party.isEmoji(String(emoji || ''))) party.rememberEmoji(String(emoji));
@@ -113,6 +116,7 @@ const queries = {
     pendingInvite: pw.pendingInvite || null,
     update: require('./updater').view(),
     drawTool: pw.drawTool,
+    partyPrefs: pw.partyPrefs,
     accounts: { ...manager.accounts },
     historyTab: manager.historyTab,
   }),
@@ -128,7 +132,7 @@ const queries = {
     } catch {}
     return { name: party.savedName(), invite: party.parseInvite(text) && /^pane:\/\/party\//i.test(text) ? text : null };
   },
-  'side:init': (pw) => ({ party: pw.party ? pw.party.view() : { active: false }, drawTool: pw.drawTool, config: publicConfig() }),
+  'side:init': (pw) => ({ party: pw.party ? pw.party.view() : { active: false }, drawTool: pw.drawTool, prefs: pw.partyPrefs, config: publicConfig() }),
   history: (_pw, { provider }) => (providers.get(provider) ? history.list(provider) : []),
   // Sign-in brought over from the user's browser (see accounts.js importCookies).
   'import-signin': (_pw, { provider, text }, manager) => manager.importSignIn(String(provider), String(text || '')),

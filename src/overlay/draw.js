@@ -38,6 +38,7 @@ export function createDraw({ pane }) {
   let tool = { on: false, color: COLORS[0], size: 0.005, kind: 'pen', fade: 0 };
   let current = null; // the stroke being drawn: { id, c, s, t, f, buf, timer, last }
   let frame = 0;
+  let hidden = new Set(); // ids of people whose drawings this window doesn't show (party panel)
 
   const widthOf = (s, H) => Math.max(1.5, sizeOf(s) * (TOOL_WIDTH[s.t] || 1) * H);
 
@@ -61,7 +62,7 @@ export function createDraw({ pane }) {
     g.clearRect(0, 0, W, H);
     for (const [id, s] of strokes) {
       const n = s.p.length / 2;
-      if (!n) continue;
+      if (!n || (s.by && hidden.has(s.by))) continue;
       let alpha = 1;
       if (s.f && !(current && current.id === id)) {
         const age = t - s.at;
@@ -99,7 +100,7 @@ export function createDraw({ pane }) {
   function add(id, seg) {
     let s = strokes.get(id);
     if (!s) {
-      s = { c: seg.c, s: seg.s, w: seg.w, t: seg.t || 0, f: Number(seg.f) || 0, p: [] };
+      s = { c: seg.c, s: seg.s, w: seg.w, t: seg.t || 0, f: Number(seg.f) || 0, by: seg.by || null, p: [] };
       if (s.t === 2) s.f = 0; // an eraser never comes back
       strokes.set(id, s);
     }
@@ -266,7 +267,7 @@ export function createDraw({ pane }) {
     if (!d) return;
     if (d.op === 'all') {
       strokes.clear();
-      for (const s of d.strokes || []) strokes.set(s.id, { c: s.c, s: s.s, w: s.w, t: s.t || 0, f: 0, p: [...s.p], at: performance.now() });
+      for (const s of d.strokes || []) strokes.set(s.id, { c: s.c, s: s.s, w: s.w, t: s.t || 0, f: 0, by: s.by || null, p: [...s.p], at: performance.now() });
       schedule();
     } else if (d.op === 'seg') add(d.id, d);
     else if (d.op === 'del') {
@@ -275,5 +276,11 @@ export function createDraw({ pane }) {
     } else if (d.op === 'clear') clear();
   }
 
-  return { setTool, onRemote, clear, undo, isOn: () => tool.on };
+  /** Whose drawings to leave out ({ id: { drawings } } from the party panel). */
+  function setPrefs(prefs) {
+    hidden = new Set(Object.entries(prefs || {}).filter(([, p]) => p && p.drawings === false).map(([id]) => id));
+    schedule();
+  }
+
+  return { setTool, onRemote, clear, undo, setPrefs, isOn: () => tool.on };
 }

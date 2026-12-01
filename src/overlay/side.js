@@ -13,49 +13,134 @@ let tool = { on: false, color: COLORS[0], size: 0.005, kind: 'pen', fade: 0 };
 const list = $('.chat-list');
 const say = $('#say');
 
-// ---- members (double-click your own name to change it) ----------------------------------
+// ---- people: your name card (double-click your name), a friend's card (click their name) ------
 
-let editing = false;
+let prefs = {}; // member id -> { drawings, cursor }: what this window shows of them
+const card = $('#who');
+let cardFor = null; // what the open card is about ('me' or a member id)
+let closeCard = () => {};
 
-function renameField(current, done) {
-  const field = el('input', 'rename');
-  field.type = 'text';
-  field.maxLength = 24;
-  field.value = current;
-  field.spellcheck = false;
-  let finished = false;
-  const finish = (save) => {
-    if (finished) return;
-    finished = true;
-    editing = false;
-    const name = field.value.trim();
-    if (save && name && name !== current) pane.send('party:rename', { name });
-    done();
+const colourOf = (name) => {
+  const m = (party.members || []).find((x) => x.name === name);
+  return m ? m.color : null;
+};
+
+/** Open the card under `anchor`, filled by `build` (returns its nodes and what closing does). */
+function openCard(anchor, key, build) {
+  if (cardFor === key) return closeCard();
+  closeCard();
+  const { nodes, onClose } = build();
+  cardFor = key;
+  card.replaceChildren(...nodes);
+  card.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  card.style.left = `${Math.max(8, Math.min(r.left - 6, window.innerWidth - card.offsetWidth - 8))}px`;
+  const below = r.bottom + 6;
+  card.style.top = `${below + card.offsetHeight > window.innerHeight - 8 ? Math.max(8, r.top - card.offsetHeight - 6) : below}px`;
+  closeCard = (save = true) => {
+    if (cardFor === null) return;
+    cardFor = null;
+    card.hidden = true;
+    closeCard = () => {};
+    if (onClose) onClose(save);
   };
-  field.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      finish(true);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      finish(false);
-    }
-  });
-  field.addEventListener('blur', () => finish(true));
-  return field;
+  return undefined;
 }
 
-function startRename(nameNode, current) {
-  if (editing) return;
-  editing = true;
-  const field = renameField(current, () => renderMembers());
-  nameNode.replaceWith(field);
-  field.focus();
-  field.select();
+/** Your name and colour. Saved on Enter or when you click anywhere else; Esc keeps the old ones. */
+function nameCard(anchor) {
+  const me = (party.members || []).find((m) => m.me) || { name: party.name, color: party.color };
+  let colour = me.color || party.color;
+  openCard(anchor, 'me', () => {
+    const field = el('input', 'who-name');
+    field.type = 'text';
+    field.maxLength = 24;
+    field.value = me.name || '';
+    field.spellcheck = false;
+    const swatches = el('div', 'who-colours');
+    const paint = () => {
+      field.style.color = colour;
+      for (const sw of swatches.children) sw.classList.toggle('on', sw.dataset.c === colour);
+    };
+    for (const c of party.colors || []) {
+      const sw = el('button', 'who-colour');
+      sw.type = 'button';
+      sw.tabIndex = -1;
+      sw.dataset.c = c;
+      sw.style.setProperty('--c', c);
+      sw.addEventListener('click', () => {
+        colour = c;
+        paint();
+        field.focus();
+      });
+      swatches.append(sw);
+    }
+    paint();
+    field.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        closeCard(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCard(false);
+      }
+    });
+    requestAnimationFrame(() => {
+      field.focus();
+      field.select();
+    });
+    return {
+      nodes: [el('div', 'who-title', 'Your name'), field, el('div', 'who-sub', 'Colour'), swatches, el('div', 'who-hint', 'Enter or click away to save · Esc to cancel')],
+      onClose(save) {
+        const name = field.value.trim();
+        if (save && name && (name !== me.name || colour !== me.color)) pane.send('party:rename', { name, color: colour });
+      },
+    };
+  });
 }
+
+/** A friend: whether to see their drawings and their mouse on your video. */
+function friendCard(anchor, member) {
+  openCard(anchor, member.id, () => {
+    const title = el('div', 'who-title', member.name);
+    title.style.color = member.color;
+    const box = (label, key, def) => {
+      const row = el('label', 'who-check');
+      const input = el('input');
+      input.type = 'checkbox';
+      const cur = prefs[member.id] || {};
+      input.checked = key === 'drawings' ? cur.drawings !== false : !!cur.cursor;
+      void def;
+      input.addEventListener('change', () => {
+        const next = { drawings: true, cursor: false, ...(prefs[member.id] || {}), [key]: input.checked };
+        prefs = { ...prefs, [member.id]: next };
+        pane.send('party:prefs', prefs);
+      });
+      row.append(input, el('span', '', label));
+      return row;
+    };
+    return { nodes: [title, box('See drawings', 'drawings'), box('See mouse', 'cursor')] };
+  });
+}
+
+/** Clicking a name: your own (double-click) opens your name card, someone else's their card. */
+function nameClicks(node, member) {
+  if (!member) return;
+  if (member.me) {
+    node.title = 'Double-click to change your name or colour';
+    node.addEventListener('dblclick', () => nameCard(node));
+  } else {
+    node.title = `${member.name}: see their drawings / mouse`;
+    node.classList.add('clickable');
+    node.addEventListener('click', () => friendCard(node, member));
+  }
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (!card.hidden && !e.target.closest('#who')) closeCard(true);
+});
 
 function renderMembers() {
-  if (editing) return; // don't pull the box away while a name is being typed
   const box = $('.members');
   const members = party.members || [];
   $('.count').textContent = party.connecting ? 'connecting…' : String(members.length);
@@ -63,12 +148,13 @@ function renderMembers() {
     ...members.map((m) => {
       const row = el('div', `member${m.me ? ' me' : ''}`);
       const name = el('span', 'name', m.name);
-      if (m.me) {
-        name.title = 'Double-click to change your name';
-        name.addEventListener('dblclick', () => startRename(name, m.name));
-      }
-      row.append(el('span', `dot${m.stuck ? ' stuck' : ''}`), name);
-      const tags = [m.me ? 'you' : '', m.host ? 'host' : '', m.stuck ? 'loading…' : ''].filter(Boolean).join(' · ');
+      name.style.color = m.color;
+      nameClicks(name, m);
+      const dot = el('span', `dot${m.stuck ? ' stuck' : ''}`);
+      if (!m.stuck) dot.style.background = m.color;
+      row.append(dot, name);
+      const p = prefs[m.id];
+      const tags = [m.me ? 'you' : '', m.host ? 'host' : '', m.stuck ? 'loading…' : '', p && p.cursor ? 'mouse shown' : '', p && p.drawings === false ? 'drawings hidden' : ''].filter(Boolean).join(' · ');
       if (tags) row.append(el('span', 'tag', tags));
       return row;
     }),
@@ -81,9 +167,10 @@ function renderMembers() {
 function chatLine(m) {
   const line = el('div', `msg${m.me ? ' me' : ''}`);
   const from = el('span', 'from', m.from);
-  if (m.me) {
-    from.title = 'Double-click to change your name';
-    from.addEventListener('dblclick', () => startRename(from, m.from));
+  const member = (party.members || []).find((x) => x.name === m.from);
+  if (member) {
+    from.style.color = member.color;
+    nameClicks(from, member);
   }
   line.append(from, el('span', 'text', m.text));
   return line;
@@ -503,11 +590,11 @@ $('#leave').addEventListener('click', () => pane.send('party:leave'));
 
 // ---- from the main process ------------------------------------------------------------
 
-const chatKey = (chat) => (chat || []).map((m) => `${m.from}\u0001${m.ts}`).join('\u0002');
+const chatKey = (chat, members) => (chat || []).map((m) => `${m.from}\u0001${m.ts}`).join('\u0002') + (members || []).map((m) => m.name + m.color).join('|');
 
 pane.on('party', (view) => {
   const next = view && view.active ? view : { active: false };
-  const chatChanged = chatKey(next.chat) !== chatKey(party.chat); // new messages, or someone renamed
+  const chatChanged = chatKey(next.chat, next.members) !== chatKey(party.chat, party.members); // new messages, a new name or colour
   party = next;
   render();
   if (chatChanged) renderChat();
@@ -519,6 +606,10 @@ pane.on('party-chat', (m) => {
   list.append(chatLine(m));
   if (stick || m.me) list.scrollTop = list.scrollHeight;
 });
+pane.on('party-prefs', (p) => {
+  prefs = p || {};
+  renderMembers();
+});
 pane.on('draw-tool', (t) => {
   tool = { ...tool, ...(t || {}) };
   renderTool();
@@ -529,6 +620,7 @@ pane.on('draw-tool', (t) => {
   if (init) {
     party = init.party && init.party.active ? init.party : { active: false };
     tool = { ...tool, ...(init.drawTool || {}) };
+    prefs = init.prefs || {};
   }
   render();
   renderChat();

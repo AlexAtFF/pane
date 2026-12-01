@@ -1091,6 +1091,11 @@ pane.on('party', (view) => {
 pane.on('party-chat', (m) => party.onChat(m));
 pane.on('party-react', (r) => party.onReact(r));
 pane.on('party-draw', (d) => draw.onRemote(d));
+pane.on('party-cursor', (c) => party.onCursor(c));
+pane.on('party-prefs', (p) => {
+  party.setPrefs(p);
+  draw.setPrefs(p);
+});
 pane.on('magnet', ({ edge, sound }) => {
   const glow = $('#snap-glow');
   glow.dataset.edge = edge;
@@ -1147,6 +1152,8 @@ async function boot() {
     ctx.queue = init.queue || [];
     ctx.update = init.update || null;
     draw.setTool(init.drawTool);
+    party.setPrefs(init.partyPrefs);
+    draw.setPrefs(init.partyPrefs);
     party.set(init.party);
     if (init.pendingInvite) party.openBox('join', init.pendingInvite);
     setState(init.state);
