@@ -353,28 +353,67 @@ document.addEventListener('mousedown', (e) => {
 
 let press = null;
 
+// Click and hold the video: 2x for as long as the button is down (like YouTube's app).
+// A hold is a press that stays put for HOLD_DELAY; moving first still drags the window.
+const HOLD_DELAY = 400;
+let holding = false;
+
+function canHold() {
+  const s = ctx.s;
+  return !!s.source && s.ready && !s.paused && !s.ended && !s.loading && !s.error && s.rates.length > 0 && !(s.ad && s.ad.showing) && !(s.isLive && s.liveHead);
+}
+
+function startHold() {
+  if (holding || !canHold()) return;
+  holding = true;
+  body.classList.add('rate-held');
+  pane.send('rate-hold', { on: true });
+}
+
+function endHold() {
+  if (!holding) return;
+  holding = false;
+  body.classList.remove('rate-held');
+  pane.send('rate-hold', { on: false });
+}
+
 surface.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
-  press = { x: e.screenX, y: e.screenY, dragging: false, dismissed: closeTransient() };
+  press = { x: e.screenX, y: e.screenY, dragging: false, dismissed: closeTransient(), held: false };
+  const p = press;
+  p.timer = setTimeout(() => {
+    if (press !== p || p.dragging || p.dismissed) return;
+    p.held = canHold();
+    startHold();
+  }, HOLD_DELAY);
   wake(); // a click counts as "I'm here", same as moving the mouse
 });
 
 surface.addEventListener('pointermove', (e) => {
-  if (!press || press.dragging || !(e.buttons & 1)) return;
+  if (!press || press.dragging || press.held || !(e.buttons & 1)) return;
   if (Math.hypot(e.screenX - press.x, e.screenY - press.y) > 4) {
+    clearTimeout(press.timer);
     press.dragging = true;
     pane.send('window:drag'); // the system takes over the move from here
   }
 });
 
 window.addEventListener('pointerup', () => {
+  if (press) clearTimeout(press.timer);
   if (press && press.dragging) pane.send('window:drag-end');
+  endHold();
+});
+// Let go anywhere, or lose the window, and the hold ends too.
+window.addEventListener('pointercancel', endHold);
+window.addEventListener('blur', endHold);
+document.documentElement.addEventListener('pointerleave', (e) => {
+  if (!(e.buttons & 1)) endHold();
 });
 
 surface.addEventListener('click', (e) => {
   const p = press;
   press = null;
-  if (!p || p.dragging || p.dismissed) return;
+  if (!p || p.dragging || p.dismissed || p.held) return; // a hold isn't a click
   // First click toggles; the second click of a double-click toggles back.
   if (e.detail <= 2) api.togglePlay(e.detail === 1);
 });
@@ -881,6 +920,7 @@ const history = createHistory({ pane, ctx, onOpen: closePalette });
 const accounts = createAccounts({ pane, ctx, modal, toast: showToast });
 const party = createParty({ pane, ctx, modal, onChange: () => render() });
 $('#pc-close').append(icon('close'));
+$('.hold-arrows').append(icon('next'));
 let lastNote = null;
 
 window.addEventListener('resize', () => {

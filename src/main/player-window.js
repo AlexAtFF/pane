@@ -561,6 +561,22 @@ class PlayerWindow {
     this.page.webContents.executeJavaScript(js, true).catch(() => {});
   }
 
+  /**
+   * Click and hold on the video: 2x while held, then back to the window's own speed.
+   * (In a watch party this is a speed change like any other, so everyone goes 2x.)
+   */
+  holdRate(on) {
+    if (on) {
+      if (this.heldFrom !== undefined && this.heldFrom !== null) return;
+      this.heldFrom = this.rate || 1;
+      this.player('setRate', 2, { transient: true });
+    } else if (this.heldFrom !== undefined && this.heldFrom !== null) {
+      const back = this.heldFrom;
+      this.heldFrom = null;
+      this.player('setRate', back);
+    }
+  }
+
   toggleMute(opts = {}) {
     const muted = !this.state.muted;
     if (opts.flash) this.toOverlay('flash', { icon: muted ? 'mute' : 'volume' });

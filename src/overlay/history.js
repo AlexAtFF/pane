@@ -1,5 +1,6 @@
-// Watch history inside the home panel: one tab per site, never mixed.
-// Data comes from the main process (src/main/history.js) through pane.ask('history').
+// Watch history inside the home panel: one column per site, side by side and always both on
+// screen (never mixed into one list). Data comes from the main process (src/main/history.js)
+// through pane.ask('history').
 
 import { $, el, fmt } from './util.js';
 import { icon } from './icons.js';
@@ -20,27 +21,10 @@ function ago(timestamp) {
  * @param {{pane: object, ctx: object, onOpen: () => void}} deps
  */
 export function createHistory({ pane, ctx, onOpen }) {
-  const tabsBox = $('#history .tabs');
-  const listBox = $('.history-list');
-  const clearButton = $('#history-clear');
-  let tab = null;
-  let request = 0;
+  const colsBox = $('.history-cols');
+  const columns = new Map(); // provider name -> { list, clear, count, request }
 
-  const labelOf = (name) => (ctx.cfg.providers.find((p) => p.name === name) || { label: name }).label;
-
-  function renderTabs() {
-    tabsBox.replaceChildren(
-      ...ctx.cfg.providers.map((p) => {
-        const button = el('button', `tab${p.name === tab ? ' active' : ''}`, p.label);
-        button.type = 'button';
-        button.tabIndex = -1;
-        button.addEventListener('click', () => setTab(p.name));
-        return button;
-      }),
-    );
-  }
-
-  function row(entry) {
+  function row(provider, entry) {
     const node = el('div', 'h-row');
     const thumb = el('div', 'h-thumb');
     if (entry.thumb) {
@@ -74,11 +58,11 @@ export function createHistory({ pane, ctx, onOpen }) {
     remove.append(icon('close'));
     remove.addEventListener('click', (e) => {
       e.stopPropagation();
-      pane.send('history:remove', { provider: tab, id: entry.id });
+      pane.send('history:remove', { provider, id: entry.id });
     });
 
     const open = (newWindow) => {
-      pane.send('history:open', { provider: tab, id: entry.id, newWindow });
+      pane.send('history:open', { provider, id: entry.id, newWindow });
       if (!newWindow) onOpen();
     };
     node.addEventListener('click', (e) => open(e.shiftKey || e.ctrlKey));
@@ -89,42 +73,62 @@ export function createHistory({ pane, ctx, onOpen }) {
     return node;
   }
 
-  async function refresh() {
-    if (!tab) return;
-    const mine = ++request;
-    const entries = (await pane.ask('history', { provider: tab })) || [];
-    if (mine !== request) return; // a newer request finished first
-    clearButton.disabled = entries.length === 0;
+  /** One column per site; built once the site list is known, rebuilt if it changes. */
+  function build() {
+    const names = ctx.cfg.providers.map((p) => p.name).join(',');
+    if (colsBox.dataset.sites === names) return;
+    colsBox.dataset.sites = names;
+    columns.clear();
+    colsBox.replaceChildren(
+      ...ctx.cfg.providers.map((p) => {
+        const col = el('section', 'h-col');
+        col.dataset.provider = p.name;
+        const head = el('div', 'h-col-head');
+        const count = el('span', 'h-col-count');
+        const clear = el('button', 'text-btn', 'Clear');
+        clear.type = 'button';
+        clear.tabIndex = -1;
+        clear.addEventListener('click', () => pane.send('history:clear', { provider: p.name }));
+        head.append(el('span', 'h-col-name', p.label), count, el('span', 'spacer'), clear);
+        const list = el('div', 'history-list');
+        col.append(head, list);
+        columns.set(p.name, { list, clear, count, request: 0, label: p.label });
+        return col;
+      }),
+    );
+  }
+
+  async function refreshOne(provider) {
+    const c = columns.get(provider);
+    if (!c) return;
+    const mine = ++c.request;
+    const entries = (await pane.ask('history', { provider })) || [];
+    if (mine !== c.request) return; // a newer request finished first
+    c.clear.disabled = entries.length === 0;
+    c.count.textContent = entries.length ? String(entries.length) : '';
     if (!entries.length) {
-      listBox.replaceChildren(el('p', 'history-empty', `What you watch on ${labelOf(tab)} will be listed here.`));
+      c.list.replaceChildren(el('p', 'history-empty', `What you watch on ${c.label} will be listed here.`));
       return;
     }
-    const scroll = listBox.scrollTop;
-    listBox.replaceChildren(...entries.map(row));
-    listBox.scrollTop = scroll;
+    const scroll = c.list.scrollTop;
+    c.list.replaceChildren(...entries.map((e) => row(provider, e)));
+    c.list.scrollTop = scroll;
   }
 
-  function setTab(name, { remember = true } = {}) {
-    if (!ctx.cfg.providers.some((p) => p.name === name)) name = ctx.cfg.providers[0].name;
-    const changed = name !== tab;
-    tab = name;
-    renderTabs();
-    if (changed) listBox.scrollTop = 0;
-    if (changed && remember) pane.send('history:tab', { provider: name });
-    refresh();
+  function refresh() {
+    build();
+    for (const name of columns.keys()) refreshOne(name);
   }
-
-  clearButton.addEventListener('click', () => pane.send('history:clear', { provider: tab }));
 
   return {
-    setTab,
     refresh,
+    /** Kept for app.js: there are no tabs any more, every site is always shown. */
+    setTab() {
+      refresh();
+    },
     /** The main process says a site's history changed. */
     changed(provider) {
-      if (provider === tab) refresh();
-    },
-    get tab() {
-      return tab;
+      if (columns.has(provider)) refreshOne(provider);
     },
   };
 }

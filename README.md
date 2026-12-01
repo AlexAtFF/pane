@@ -17,7 +17,8 @@ Each window is frameless and locked to the video's shape, so there are no black 
 - Pin a window on top of a full-screen game; while pinned, Pane gets CPU and graphics priority so the video stays smooth.
 - Picks the highest available quality by default.
 - Drag the video to move the window (Windows Snap works); resize from any edge and the window keeps the video's shape.
-- Watch history per site, with resume for recordings.
+- Watch history per site, YouTube and Twitch side by side, with resume for recordings.
+- Click and hold the video to play at 2x while held.
 - Paste or drop a link, or let Pane offer links you copy. Global hotkeys work when Pane isn't focused. Press `?` in a window for the full shortcut list.
 - Blocks the sites' ads by default (right-click, **Block ads**, to turn it off).
 - Optional browser extension that adds **Open in Pane** to the right-click menu on video thumbnails.

@@ -43,6 +43,7 @@ const commands = {
     else pw.load(source);
   },
   reload: (pw) => pw.reload(),
+  'rate-hold': (pw, { on }) => pw.holdRate(!!on),
   'queue:add': (pw, { input }) => pw.enqueue(String(input || '')),
   'party:start': (pw, { name }, manager) => manager.startParty(pw, String(name || '')),
   'party:join': (pw, { invite, name }, manager) => manager.joinParty(pw, String(invite || ''), String(name || '')),
