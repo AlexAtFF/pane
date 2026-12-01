@@ -18,6 +18,7 @@ const OLD_SIZES = [0.0025, 0.005, 0.009, 0.016]; // 0.6.1's four sizes
 // hairline to ten times the old thickest (a huge brush).
 export const SIZE_MIN = 0.001;
 export const SIZE_MAX = 0.16;
+
 export const TOOLS = ['pen', 'marker', 'eraser'];
 const TOOL_WIDTH = [1, 2, 2]; // the highlighter and eraser are wider than the pen at the same size
 export const FADES = [1, 2, 3, 5, 10]; // seconds a fading line stays
@@ -133,7 +134,42 @@ export function createDraw({ pane }) {
     if (current.buf.length >= SEG_PAIRS * 2) flush();
   }
 
+  // While drawing: the wheel sizes the brush (one size for every tool), a right-click switches
+  // to the eraser (and back again), a middle-click puts the tool down.
+  let beforeEraser = 'pen';
+  const SIZE_STEP = 1.15;
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      if (!tool.on) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const size = Math.min(SIZE_MAX, Math.max(SIZE_MIN, tool.size * (e.deltaY < 0 ? SIZE_STEP : 1 / SIZE_STEP)));
+      tool = { ...tool, size: Math.round(size * 100000) / 100000 };
+      moveRing(e);
+      pane.send('draw:tool', tool);
+    },
+    { passive: false },
+  );
+  canvas.addEventListener('contextmenu', (e) => {
+    if (!tool.on) return;
+    e.preventDefault();
+    e.stopPropagation(); // no right-click menu while drawing
+    end();
+    if (tool.kind === 'eraser') tool = { ...tool, kind: beforeEraser };
+    else {
+      beforeEraser = tool.kind;
+      tool = { ...tool, kind: 'eraser' };
+    }
+    pane.send('draw:tool', tool);
+  });
+
   canvas.addEventListener('pointerdown', (e) => {
+    if (tool.on && e.button === 1) {
+      e.preventDefault();
+      pane.send('draw:tool', { ...tool, on: false });
+      return;
+    }
     if (!tool.on || e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
@@ -215,8 +251,14 @@ export function createDraw({ pane }) {
     }
     document.body.classList.toggle('drawing', tool.on);
     document.body.classList.toggle('erasing', tool.on && tool.kind === 'eraser');
+    document.body.style.setProperty('--ring', `${widthOf({ s: tool.size, t: Math.max(0, TOOLS.indexOf(tool.kind)) }, window.innerHeight)}px`);
+    if (tool.on && ring.classList.contains('show')) {
+      const d = widthOf({ s: tool.size, t: Math.max(0, TOOLS.indexOf(tool.kind)) }, window.innerHeight);
+      ring.style.width = `${d}px`;
+      ring.style.height = `${d}px`;
+    }
     document.body.style.setProperty('--pen', colourOf(tool.color));
-    $('#draw-hint').textContent = tool.kind === 'eraser' ? 'Erasing · Esc to stop · Ctrl+Z to undo' : `Drawing${tool.fade ? ` (fades after ${tool.fade} s)` : ''} · Esc to stop · Ctrl+Z to undo`;
+    $('#draw-hint').textContent = tool.kind === 'eraser' ? 'Erasing · wheel = size · right-click = back to drawing · Esc to stop' : `Drawing${tool.fade ? ` (fades after ${tool.fade} s)` : ''} · wheel = size · right-click = eraser · Esc or middle-click to stop`;
   }
 
   /** Someone else's drawing (or the host's whole set when joining). */

@@ -4,7 +4,7 @@
 
 import { $, el, fmt, clamp, throttle, dragFraction } from './util.js';
 import { icon } from './icons.js';
-import { controls, RATE_MIN, RATE_MAX, RATE_STEP, rateText } from './controls.js';
+import { controls, RATE_MIN, RATE_MAX, RATE_STEP, rateText, VOLUME_MAX } from './controls.js';
 import { keymap, comboOf, GLOBAL_LABELS } from './shortcuts.js';
 import { createHistory } from './history.js';
 import { createAccounts } from './accounts.js';
@@ -113,7 +113,7 @@ const api = {
   },
 
   setVolume(v) {
-    v = clamp(v, 0, 1);
+    v = clamp(v, 0, VOLUME_MAX);
     ctx.s.volume = v;
     ctx.s.muted = false;
     holdUserValue('volume', v);
@@ -125,7 +125,7 @@ const api = {
     const s = ctx.s;
     if (!s.source) return;
     const base = s.muted ? 0 : s.volume || 0;
-    const v = clamp(Math.round((base + direction * ctx.cfg.playback.volumeStep) * 100) / 100, 0, 1);
+    const v = clamp(Math.round((base + direction * ctx.cfg.playback.volumeStep) * 100) / 100, 0, VOLUME_MAX);
     api.setVolume(v);
     flash(v === 0 ? 'mute' : 'volume', pct(v));
   },
@@ -430,6 +430,13 @@ function unlockHold(tell = true) {
 }
 
 surface.addEventListener('pointerdown', (e) => {
+  // In a watch party a middle-click (the wheel pressed) picks up the drawing tool; pressed
+  // again over the drawing it puts it down (draw.js).
+  if (e.button === 1 && ctx.party && ctx.party.active) {
+    e.preventDefault();
+    pane.send('draw:tool', { on: true });
+    return;
+  }
   if (e.button !== 0) return;
   press = { x: e.screenX, y: e.screenY, pointerId: e.pointerId, dragging: false, dismissed: closeTransient(), held: false };
   const p = press;

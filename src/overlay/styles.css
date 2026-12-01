@@ -553,10 +553,11 @@ body.history-open #center {
   align-items: center;
 }
 
-/* Always visible, and long (272px) for fine adjustment; it only shrinks when the window is too narrow to fit it. */
+/* Always visible, and long (408px: it goes to 150%) for fine adjustment; it only shrinks when the
+   window is too narrow to fit it. */
 .vol-slider {
   position: relative;
-  width: clamp(64px, calc(100vw - 420px), 272px);
+  width: clamp(64px, calc(100vw - 420px), 408px);
   height: 36px;
   margin: 0 12px 0 8px;
   cursor: pointer;
@@ -580,7 +581,39 @@ body.history-open #center {
   inset: 0;
   background: #fff;
   transform-origin: left;
-  transform: scaleX(var(--vol, 1));
+  transform: scaleX(min(var(--vol, 1), 0.6667));
+}
+
+/* past 100%: the part of the bar from the mark on runs from white to red (the louder, the redder) */
+.vol-over {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 66.67%;
+  right: 0;
+  background: linear-gradient(to right, #fff, #ffb199 45%, #ff3b30);
+  clip-path: inset(0 calc((1 - var(--over, 0)) * 100%) 0 0);
+}
+
+/* the 100% mark */
+.vol-mark {
+  position: absolute;
+  left: 66.67%;
+  top: 50%;
+  width: 2px;
+  height: 11px;
+  margin: -5.5px 0 0 -1px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+}
+
+.volume.is-over .vol-thumb {
+  background: color-mix(in srgb, #ff3b30 calc(var(--over, 0) * 100%), #fff);
+}
+
+.volume.is-over > .btn {
+  color: color-mix(in srgb, #ff6a5c calc(var(--over, 0) * 100%), #fff);
 }
 
 .vol-thumb {
@@ -1606,7 +1639,7 @@ body.dropping #drop {
 .speed-slider {
   position: relative;
   /* 272px (the owner's choice: as long as the volume bar), sharing the room with it on smaller windows */
-  width: clamp(100px, calc((100vw - 470px) / 2), 272px);
+  width: clamp(100px, calc((100vw - 470px) * 0.4), 272px); /* the volume bar takes the other 60% */
   height: 36px;
   margin: 0 4px 0 6px;
   cursor: pointer;
@@ -1660,7 +1693,7 @@ body.dropping #drop {
 
 /* The volume bar gives up room while the speed slider is out. */
 body:has([data-control='speed']:not([hidden])) .vol-slider {
-  width: clamp(64px, calc((100vw - 470px) / 2), 272px);
+  width: clamp(64px, calc((100vw - 470px) * 0.6), 408px); /* a bit more of the room than the speed slider */
 }
 
 /* ---- queue -------------------------------------------------------------------- */

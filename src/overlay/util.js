@@ -54,7 +54,9 @@ export function dragFraction(node, handlers) {
   node.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    node.setPointerCapture(e.pointerId);
+    try {
+      node.setPointerCapture(e.pointerId);
+    } catch {}
     node.classList.add('dragging');
     if (handlers.start) handlers.start(fraction(e), e);
     if (handlers.move) handlers.move(fraction(e), e);

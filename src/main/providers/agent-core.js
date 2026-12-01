@@ -29,6 +29,49 @@
 
     // What this window wants, regardless of what the site remembers from elsewhere.
     const desired = { volume: null, muted: null, quality: 'auto', blockAds: false, rate: 1 };
+
+    // Volume above 100% (up to VOLUME_MAX, like VLC). The site's player stops at 100%, so the
+    // rest is a Web Audio gain after the <video>: desired.volume (what the player gets) is at
+    // most 1 and `boost` is the extra. Only for a video streamed through this page (MSE blob:,
+    // which YouTube and Twitch streams are): a file from another site would play silent through
+    // Web Audio, so such a video stays at 100%. Once a <video> is routed through the gain it stays
+    // routed (that can't be undone), at gain 1 when not boosted.
+    const VOLUME_MAX = 1.5;
+    let boost = 1;
+    const sound = { ctx: null, gain: null, routed: new WeakSet() };
+    function setWanted(x) {
+      const v = Math.min(Math.max(+x || 0, 0), VOLUME_MAX);
+      desired.volume = Math.min(v, 1);
+      boost = v > 1 ? v : 1;
+    }
+    function canBoost(v) {
+      const src = String(v.currentSrc || v.src || '');
+      return src.startsWith('blob:') || src.startsWith(`${location.origin}/`);
+    }
+    function applyBoost() {
+      const v = adapter.video();
+      if (!v || (boost <= 1 && !sound.gain)) return;
+      try {
+        if (!sound.routed.has(v)) {
+          if (boost <= 1 || !canBoost(v)) return;
+          if (!sound.ctx) {
+            sound.ctx = new AudioContext();
+            sound.gain = sound.ctx.createGain();
+            sound.gain.connect(sound.ctx.destination);
+          }
+          sound.ctx.createMediaElementSource(v).connect(sound.gain);
+          sound.routed.add(v);
+        }
+        sound.gain.gain.value = boost;
+        if (sound.ctx.state === 'suspended') sound.ctx.resume().catch(() => {});
+      } catch {}
+    }
+    /** The volume the user hears, as reported to Pane (above 1 only while really boosted). */
+    function heardVolume(s) {
+      const v = adapter.video();
+      if (s && typeof s.volume === 'number' && boost > 1 && v && sound.routed.has(v) && s.volume >= 0.99) s.volume = boost;
+      return s;
+    }
     let boundVideo = null;
     let pushTimer = null;
     let lastPush = 0;
@@ -38,7 +81,7 @@
       clearTimeout(pushTimer);
       pushTimer = null;
       try {
-        bridge.post(adapter.snapshot());
+        bridge.post(heardVolume(adapter.snapshot()));
       } catch {}
     }
 
@@ -56,6 +99,7 @@
       try {
         adapter.applyAudio();
       } catch {}
+      applyBoost();
     };
 
     function bind() {
@@ -102,7 +146,7 @@
 
     const common = {
       setVolume(x) {
-        desired.volume = Math.min(Math.max(+x || 0, 0), 1);
+        setWanted(x);
         if (desired.volume > 0 && desired.muted) desired.muted = false;
         applyAudio();
       },
@@ -133,7 +177,7 @@
       },
       configure(opts) {
         if (!opts) return;
-        if (typeof opts.volume === 'number') desired.volume = opts.volume;
+        if (typeof opts.volume === 'number') setWanted(opts.volume);
         if (typeof opts.muted === 'boolean') desired.muted = opts.muted;
         if (typeof opts.quality === 'string') desired.quality = opts.quality;
         if (typeof opts.blockAds === 'boolean') desired.blockAds = opts.blockAds;

@@ -24,6 +24,8 @@ const hasVideo = ({ s }) => !!s.source && !s.loading && !s.error;
 export const RATE_MIN = 0.25;
 export const RATE_MAX = 3;
 export const RATE_STEP = 0.05;
+// Volume goes to 150% (like VLC); past the mark at 100% the bar turns from white to red.
+export const VOLUME_MAX = 1.5;
 const fractionOf = (rate) => (Math.min(Math.max(rate, RATE_MIN), RATE_MAX) - RATE_MIN) / (RATE_MAX - RATE_MIN);
 /** Slider position to speed: whole 0.05 steps, and a little pull towards 1x so it is easy to find. */
 function rateAt(f) {
@@ -209,11 +211,12 @@ export const controls = [
       button.dataset.key = 'M';
       button.addEventListener('click', () => api.toggleMute(false));
       const slider = el('div', 'vol-slider');
-      slider.append(el('div', 'vol-track'), el('div', 'vol-thumb'));
-      slider.firstChild.append(el('div', 'vol-fill'));
+      slider.append(el('div', 'vol-track'), el('div', 'vol-mark'), el('div', 'vol-thumb'));
+      slider.firstChild.append(el('div', 'vol-fill'), el('div', 'vol-over'));
       dragFraction(slider, {
         start: () => api.hold(true),
-        move: (f) => api.setVolume(f),
+        // a little pull towards the 100% mark, so it is easy to land on
+        move: (f) => api.setVolume(Math.abs(f * VOLUME_MAX - 1) < 0.02 ? 1 : Math.round(f * VOLUME_MAX * 100) / 100),
         end: () => api.hold(false),
       });
       root.append(button, slider);
@@ -221,7 +224,9 @@ export const controls = [
     },
     update(root, { s }) {
       const level = s.muted ? 0 : s.volume || 0;
-      root.style.setProperty('--vol', String(level));
+      root.style.setProperty('--vol', String(Math.min(level, VOLUME_MAX) / VOLUME_MAX)); // where the thumb is (0..1 of the bar)
+      root.style.setProperty('--over', String(Math.max(0, Math.min(1, (level - 1) / (VOLUME_MAX - 1))))); // 0 at 100%, 1 at 150%
+      root.classList.toggle('is-over', level > 1.001);
       const name = level === 0 ? 'mute' : level < 0.5 ? 'volumeLow' : 'volume';
       const button = root.firstChild;
       if (button.dataset.icon !== name) {

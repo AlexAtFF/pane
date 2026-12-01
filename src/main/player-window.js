@@ -26,6 +26,7 @@ const OVERLAY_PRELOAD = path.join(__dirname, '..', 'overlay', 'preload.js');
 const OVERLAY_HTML = path.join(__dirname, '..', 'overlay', 'index.html');
 const SIDE_HTML = path.join(__dirname, '..', 'overlay', 'side.html');
 const SIDE_WIDTH = 300;
+const VOLUME_MAX = 1.5; // 150%: past 100% the page boosts the sound itself (agent-core.js)
 const SLIDE_MS = 170;
 // What the party panel hears besides the overlay (toOverlay forwards these).
 const SIDE_CHANNELS = new Set(['party', 'party-chat', 'party-react', 'draw-tool', 'config', 'win']);
@@ -73,7 +74,7 @@ function sanitize(raw) {
     seekStart: num(raw.seekStart),
     seekEnd: num(raw.seekEnd),
     liveHead: !!raw.liveHead,
-    volume: clamp(num(raw.volume, 1), 0, 1),
+    volume: clamp(num(raw.volume, 1), 0, VOLUME_MAX),
     muted: !!raw.muted,
     rate: num(raw.rate, 1),
     rates: Array.isArray(raw.rates) ? raw.rates.slice(0, 24).map(Number).filter(Number.isFinite) : [],
@@ -118,7 +119,7 @@ class PlayerWindow {
     this.shownPx = 0; // width of the panels as drawn right now (moves during a slide)
     this.slide = null; // the running slide animation
     this.drawTool = { on: false, color: '#ff4d4d', size: 0.005, kind: 'pen', fade: 0 }; // drawing tool, shared by overlay and panel
-    this.audio = { volume: clamp(num(cfg.playback.startVolume, 1), 0, 1), muted: !!cfg.playback.startMuted };
+    this.audio = { volume: clamp(num(cfg.playback.startVolume, 1), 0, VOLUME_MAX), muted: !!cfg.playback.startMuted };
     this.quality = cfg.playback.quality || 'auto';
     this.rate = 1; // playback speed; kept for every video this window plays
     // Videos waiting to play in this window, oldest first: [{ source, title, thumb }]
@@ -579,7 +580,7 @@ class PlayerWindow {
   player(name, arg, opts = {}) {
     if (this.destroyed || !this.page) return;
     if (name === 'setVolume') {
-      this.audio.volume = clamp(num(arg, 1), 0, 1);
+      this.audio.volume = clamp(num(arg, 1), 0, VOLUME_MAX);
       if (this.audio.volume > 0) this.audio.muted = false;
     } else if (name === 'setMuted') {
       this.audio.muted = !!arg;
