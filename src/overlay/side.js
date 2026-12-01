@@ -5,7 +5,7 @@
 
 import { $, el } from './util.js';
 import { icon } from './icons.js';
-import { COLORS, SIZE_MIN, SIZE_MAX, FADES } from './draw.js';
+import { COLORS, SIZE_MIN, SIZE_MAX, FADES, TOOLS, TOOL_NAMES } from './draw.js';
 import { EMOJI_GROUPS } from './emoji-data.js';
 
 let party = { active: false };
@@ -90,7 +90,7 @@ function nameCard(anchor) {
       field.select();
     });
     return {
-      nodes: [el('div', 'who-title', 'Your name'), field, el('div', 'who-sub', 'Colour'), swatches, el('div', 'who-hint', 'Enter or click away to save · Esc to cancel')],
+      nodes: [el('div', 'who-title', 'Your name'), field, el('div', 'who-sub', 'Colour'), swatches],
       onClose(save) {
         const name = field.value.trim();
         if (save && name && (name !== me.name || colour !== me.color)) pane.send('party:rename', { name, color: colour });
@@ -329,7 +329,8 @@ pkSearch.addEventListener('keydown', (e) => {
 
 // ---- drawing tools: tool / size / fade drop-downs, colour square ----------------------------
 
-const TOOL_NAMES = { pen: 'Pen', marker: 'Highlighter', eraser: 'Eraser' };
+// a tool's icon (icons.js)
+const TOOL_ICON = { pen: 'pen', marker: 'marker', eraser: 'eraser', line: 'toolLine', arrow: 'toolArrow', box: 'toolBox', circle: 'toolCircle', laser: 'laser', liquify: 'liquify' };
 const dd = $('#dd');
 let ddFor = null; // which button's drop-down is open
 
@@ -373,12 +374,15 @@ function ddRow(iconName, label, on, onClick, extra) {
 }
 
 function toolMenu() {
-  const rows = ['pen', 'marker', 'eraser'].map((kind) =>
-    ddRow(kind, TOOL_NAMES[kind], tool.on && tool.kind === kind, () => {
+  // freehand tools, then shapes, then the laser and liquify, with a thin line between the groups
+  const rows = [];
+  TOOLS.forEach((kind, i) => {
+    if (i === 3 || i === 7) rows.push(el('div', 'dd-sep'));
+    rows.push(ddRow(TOOL_ICON[kind], TOOL_NAMES[kind], tool.on && tool.kind === kind, () => {
       setTool({ on: true, kind });
       closeDrop();
-    }),
-  );
+    }));
+  });
   if (tool.on) rows.push(ddRow('close', 'Stop drawing', false, () => {
     setTool({ on: false });
     closeDrop();
@@ -431,8 +435,8 @@ function renderTool() {
   document.body.style.setProperty('--pen', tool.color);
   const toolBtn = $('#tb-tool');
   toolBtn.classList.toggle('on', !!tool.on);
-  $('#tb-tool .tb-icon').replaceChildren(icon(tool.kind));
-  toolBtn.title = tool.on ? `${TOOL_NAMES[tool.kind]} (click for the others, Esc to stop)` : 'Pen, highlighter or eraser';
+  $('#tb-tool .tb-icon').replaceChildren(icon(TOOL_ICON[tool.kind] || 'pen'));
+  toolBtn.title = tool.on ? `${TOOL_NAMES[tool.kind]} (click for the others, Esc to stop)` : 'Drawing tools';
   $('.size-dot i').style.setProperty('--d', `${dotPx(tool.size)}px`);
   $('#tb-fade').classList.toggle('on', !!tool.fade);
   $('.fade-secs').textContent = tool.fade ? `${tool.fade}s` : '';

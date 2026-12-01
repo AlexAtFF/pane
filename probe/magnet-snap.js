@@ -68,6 +68,43 @@ module.exports = async ({ app, manager }) => {
     await sleep(500);
     const B2 = drag.pixelRect(b.win);
     log('after the drop', { A, B: B2, sameHeight: B2.height === A.height, sameWidth: B2.width === A.width, flushX: B2.x === A.x + A.width, topsAligned: B2.y === A.y, video: b.videoSize() });
+    // ---- stuck: pulling it away like a magnet ----
+    const pull = async (dx, steps = 10) => {
+      const st = b.win.getBounds();
+      const out = [];
+      for (let i = 1; i <= steps; i++) {
+        const e = fake();
+        const target = { ...st, x: st.x + Math.round((dx * i) / steps) };
+        b.win.emit('will-move', e, target);
+        if (!e.prevented) {
+          const px = require('electron').screen.dipToScreenRect(b.win, target);
+          drag.setPixelPosition(b.win, px.x, px.y);
+        }
+        out.push(drag.pixelRect(b.win).x - B2.x);
+        await sleep(12);
+      }
+      return out;
+    };
+    await sleep(500); // a new drag
+    log('before pulling (DIPs)', { A: a.win.getBounds(), B: b.win.getBounds(), touching: require('../src/main/magnet').touching(b.win.getBounds(), a.win.getBounds(), 2) });
+    const small = await pull(15);
+    log('drag state', b.dragging);
+    b.win.emit('moved');
+    await sleep(500);
+    const medium = await pull(60);
+    const beforeLetGo = drag.pixelRect(b.win).x - B2.x;
+    b.win.emit('moved');
+    await sleep(400);
+    const afterLetGo = drag.pixelRect(b.win).x - B2.x;
+    await sleep(500);
+    const big = await pull(160, 16);
+    log('pulling a stuck window (pixels moved, per step)', { small15: small, medium60: medium, mediumLetGo: { beforeLetGo, afterLetGo }, big160: big });
+    b.win.emit('moved');
+    await sleep(400);
+
+    // the sound loads and plays in the overlay
+    log('sound', JSON.parse(await require('./lib').inOverlay(a, `new Promise((res) => { const a = new Audio('sounds/magnet-snap.wav'); a.addEventListener('canplaythrough', () => res(JSON.stringify({ ok: true, seconds: +a.duration.toFixed(2) })), { once: true }); a.addEventListener('error', () => res(JSON.stringify({ ok: false, error: a.error && a.error.code }))); a.load(); })`)));
+
     // dragging it away again: no snap, no size change
     const e = fake();
     const far = b.win.getBounds();
@@ -84,10 +121,10 @@ module.exports = async ({ app, manager }) => {
     const errors = [];
     a.overlay.webContents.on('console-message', (_e, level, message) => level >= 2 && errors.push(message));
     a.toOverlay('magnet', { edge: 'right', sound: true });
-    await sleep(90);
-    shot(a, 'snap-glow-mid');
+    await sleep(150);
+    shot(a, 'snap-seam-mid');
     await sleep(700);
-    log('glow + click', { errors, glowAfter: await require('./lib').inOverlay(a, `getComputedStyle(document.querySelector('#snap-glow')).opacity`) });
+    log('glow + click', { errors, seamAfter: await require('./lib').inOverlay(a, `getComputedStyle(document.querySelector('#snap-seam i')).opacity`) });
   } catch (err) {
     log('probe error', String(err && err.stack ? err.stack : err));
   }

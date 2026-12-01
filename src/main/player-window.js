@@ -27,7 +27,7 @@ const OVERLAY_HTML = path.join(__dirname, '..', 'overlay', 'index.html');
 const SIDE_HTML = path.join(__dirname, '..', 'overlay', 'side.html');
 const SIDE_WIDTH = 300;
 const VOLUME_MAX = 1.5; // 150%: past 100% the page boosts the sound itself (agent-core.js)
-const SLIDE_MS = 170;
+const SLIDE_MS = 340; // the party panel / live chat sliding out from behind the video
 // What the party panel hears besides the overlay (toOverlay forwards these).
 const SIDE_CHANNELS = new Set(['party', 'party-chat', 'party-react', 'party-prefs', 'draw-tool', 'config', 'win']);
 const ICON = path.join(__dirname, '..', '..', 'assets', 'icon.png');
@@ -252,6 +252,38 @@ class PlayerWindow {
       if (win.isFullScreen() || win.isMaximized()) return;
       const others = this.manager.magnetWindows(this);
       if (!others.length) return this.setSnap(null);
+      // A drag that starts while stuck to another Pane window has to pull it free, like a magnet:
+      // a little pull does nothing, more and it comes away slowly, past BREAK it lets go and
+      // follows the mouse. (A drag is a run of will-move events; 'moved' ends it.)
+      const t = Date.now();
+      if (!this.dragging || t - this.dragging.at > 400) {
+        const b = win.getBounds();
+        // touching is judged in screen pixels (what is really on screen); scaled units can be
+        // a few apart for windows that touch exactly
+        const mine = drag.pixelRect(win);
+        const stuck = others.some((o) => {
+          const theirs = mine && drag.pixelRect(o.win);
+          return theirs ? magnet.touching(mine, theirs, 2) : magnet.touching(b, o.win.getBounds(), 2);
+        });
+        this.dragging = { start: b, startPx: drag.pixelRect(win), broken: !stuck, at: t };
+      }
+      const d = this.dragging;
+      d.at = t;
+      if (!d.broken) {
+        const ox = next.x - d.start.x;
+        const oy = next.y - d.start.y;
+        const pull = Math.hypot(ox, oy);
+        if (pull < magnet.BREAK) {
+          event.preventDefault();
+          const k = pull <= magnet.HOLD ? 0 : ((pull - magnet.HOLD) / (magnet.BREAK - magnet.HOLD)) ** 2;
+          const at = { ...next, x: Math.round(d.start.x + ox * k), y: Math.round(d.start.y + oy * k) };
+          if (k === 0) {
+            if (d.startPx) drag.setPixelPosition(win, d.startPx.x, d.startPx.y);
+          } else if (!this.movePixelsTo(at, null)) win.setBounds(at);
+          return undefined;
+        }
+        d.broken = true; // pulled free: from here on it follows the mouse (and can snap elsewhere)
+      }
       const p = magnet.snapMove(next, others.map((o) => o.win.getBounds()));
       if (p.x === next.x && p.y === next.y) return this.setSnap(null);
       const at = { ...next, x: p.x, y: p.y };
@@ -261,6 +293,13 @@ class PlayerWindow {
       this.setSnap(target || null);
     });
     win.on('moved', () => {
+      const d = this.dragging;
+      this.dragging = null;
+      // let go before it broke free: it springs back to where it was stuck
+      if (d && !d.broken && d.startPx) {
+        this.springBack(d.startPx);
+        return;
+      }
       const snap = this.snap;
       this.snap = null;
       if (snap && !snap.o.destroyed) this.matchNeighbour(snap.o, snap.side);
@@ -293,7 +332,22 @@ class PlayerWindow {
     return drag.setPixelPosition(this.win, x, y);
   }
 
-  /** The snap target changed while dragging: a click and a glow when it catches. */
+  /** Back to `to` (pixels), quickly: a window that was pulled but not pulled free. */
+  springBack(to) {
+    const from = drag.pixelRect(this.win);
+    if (!from || (from.x === to.x && from.y === to.y)) return;
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (this.destroyed) return clearInterval(timer);
+      const k = Math.min(1, (Date.now() - started) / 140);
+      const e = 1 - (1 - k) ** 3;
+      drag.setPixelPosition(this.win, Math.round(from.x + (to.x - from.x) * e), Math.round(from.y + (to.y - from.y) * e));
+      if (k >= 1) clearInterval(timer);
+      return undefined;
+    }, 12);
+  }
+
+  /** The snap target changed while dragging: a click and a flash on the seam when it catches. */
   setSnap(target) {
     const key = target ? `${target.o.win.id}:${target.side}` : null;
     const was = this.snap ? `${this.snap.o.win.id}:${this.snap.side}` : null;
@@ -1012,7 +1066,7 @@ class PlayerWindow {
     const step = () => {
       if (this.destroyed || this.slide !== slide) return;
       const k = Math.min(1, (Date.now() - started) / SLIDE_MS);
-      const e = 1 - (1 - k) ** 3; // ease out
+      const e = k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2; // ease in and out
       const lerp = (a, z) => Math.round(a + (z - a) * e);
       this.shownPx = lerp(from.shown, total);
       if (pixels) pixels = drag.setPixelSize(win, lerp(px.width, pxTo), px.height);
@@ -1101,7 +1155,7 @@ class PlayerWindow {
     const on = !!next.on && !!this.party;
     const color = typeof next.color === 'string' && /^#[0-9a-f]{6}$/i.test(next.color) ? next.color.toLowerCase() : cur.color;
     const size = typeof next.size === 'number' && Number.isFinite(next.size) ? clamp(next.size, 0.001, 0.16) : cur.size;
-    const kind = ['pen', 'marker', 'eraser'].includes(next.kind) ? next.kind : cur.kind;
+    const kind = ['pen', 'marker', 'eraser', 'line', 'arrow', 'box', 'circle', 'laser', 'liquify'].includes(next.kind) ? next.kind : cur.kind;
     const fade = typeof next.fade === 'number' && Number.isFinite(next.fade) ? clamp(next.fade, 0, 30) : cur.fade; // seconds, 0 = lines stay
     this.drawTool = { on, color, size, kind, fade };
     this.toOverlay('draw-tool', this.drawTool);

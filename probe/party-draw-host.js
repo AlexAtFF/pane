@@ -174,6 +174,57 @@ module.exports = async ({ app, manager }) => {
     await D.composite(pw, 'toolbar-colour');
     await D.inSide(pw, `document.querySelector('#cp-done').click()`);
 
+    // ---- hover controls hidden while drawing ----
+    const { inOverlay } = require('./lib');
+    log('controls while drawing', JSON.parse(await inOverlay(pw, `(() => { document.body.classList.add('ui'); const o = (sel) => getComputedStyle(document.querySelector(sel)).opacity; return JSON.stringify({ drawing: document.body.classList.contains('drawing'), center: o('#center'), bottom: o('#bottom'), top: o('#top') }); })()`)));
+
+    // ---- the new tools: each draws on both Panes ----
+    await D.inSide(pw, `document.querySelector('#clear').click()`);
+    await sleep(400);
+    await setSize(320); // a medium line
+    const tools = {};
+    const shapes = [['line', 3, [0.1, 0.1], [0.3, 0.3]], ['arrow', 4, [0.4, 0.1], [0.6, 0.3]], ['box', 5, [0.7, 0.1], [0.9, 0.3]], ['circle', 6, [0.1, 0.5], [0.3, 0.8]]];
+    for (const [name, i, a, b] of shapes) {
+      await pickTool(i);
+      const g0 = (await ask({ op: 'inked' })).n || 0;
+      await D.stroke(pw, a, b, 16);
+      await sleep(600);
+      const g1 = await ask({ op: 'inked' });
+      tools[name] = { kind: pw.drawTool.kind, guestAdded: g1.n - g0, hostCentre: (await D.inked(pw)).x };
+    }
+    // laser: there, then gone by itself within ~1.5 s
+    await pickTool(7);
+    const l0 = (await ask({ op: 'inked' })).alphaSum;
+    await D.stroke(pw, [0.4, 0.5], [0.6, 0.6], 16);
+    await sleep(150);
+    const l1 = (await ask({ op: 'inked' })).alphaSum;
+    await sleep(1700);
+    const l2 = (await ask({ op: 'inked' })).alphaSum;
+    tools.laser = { kind: pw.drawTool.kind, before: l0, drawn: l1, after1_8s: l2 };
+    log('new tools', tools);
+    await D.composite(pw, 'tools');
+
+    // ---- liquify: a vertical pen line at x = 0.8 (y 0.45..0.9), pushed right through its middle ----
+    await pickTool(0);
+    await D.stroke(pw, [0.8, 0.45], [0.8, 0.9], 24);
+    await sleep(500);
+    const lineOnly = async () => JSON.parse(await inOverlay(pw, `(() => { const c = document.querySelector('#draw'); const d = c.getContext('2d').getImageData(Math.round(c.width * 0.7), Math.round(c.height * 0.62), Math.round(c.width * 0.3), Math.round(c.height * 0.1)).data; let n = 0, sx = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) { n++; sx += (i / 4) % Math.round(c.width * 0.3); } return JSON.stringify({ n, x: n ? +(0.7 + sx / n / c.width).toFixed(3) : null }); })()`));
+    const guestLineOnly = () => ask({ op: 'band' });
+    const beforeL = { host: await lineOnly(), guest: await guestLineOnly() };
+    await pickTool(8);
+    await setSize(800); // a big brush
+    log('liquify tool', pw.drawTool, { hint: await inOverlay(pw, `document.querySelector('#draw-hint').textContent`) });
+    await D.stroke(pw, [0.76, 0.67], [0.88, 0.67], 20);
+    await sleep(700);
+    const afterL = { host: await lineOnly(), guest: await guestLineOnly() };
+    await D.composite(pw, 'liquify');
+    pw.toOverlay('draw-undo'); // take the push back
+    await sleep(700);
+    const undoneL = { host: await lineOnly(), guest: await guestLineOnly() };
+    log('liquify (middle of the line, x)', { before: beforeL, afterPush: afterL, afterUndo: undoneL });
+    await D.inSide(pw, `document.querySelector('#clear').click()`);
+    await sleep(400);
+
     // ---- emoji: picker reaction (search), quick row follows; emoji into the message ----
     await D.inSide(pw, `document.querySelector('#more-emoji').click()`);
     await sleep(300);
@@ -198,7 +249,6 @@ module.exports = async ({ app, manager }) => {
     log('host sees', { members: pw.party.memberList.map((m) => `${m.name} ${m.color}`), note: pw.party.note && pw.party.note.text, chatNameColour: await D.inSide(pw, `[...document.querySelectorAll('.msg .from')].map((f) => f.textContent + ' ' + f.style.color).join(' | ')`) });
 
     // ---- click the guest's name: their card; tick "See mouse"; they move their mouse ----
-    const { inOverlay } = require('./lib');
     await D.inSide(pw, `[...document.querySelectorAll('.member .name')].find((n) => n.textContent === 'Sam').click()`);
     await sleep(250);
     const friendCard = await D.inSide(pw, `JSON.stringify({ open: !document.querySelector('#who').hidden, title: document.querySelector('#who .who-title').textContent, boxes: [...document.querySelectorAll('#who .who-check')].map((r) => r.textContent + '=' + r.querySelector('input').checked) })`);

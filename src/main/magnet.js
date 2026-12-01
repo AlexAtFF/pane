@@ -10,6 +10,11 @@
 
 const SNAP = 16;
 const SIZE_SNAP = 28;
+// Pulling a stuck window away (player-window.js will-move): within HOLD pixels of where it was
+// nothing moves; between HOLD and BREAK it comes away slowly (more the further you pull);
+// at BREAK it lets go and jumps to the mouse.
+const HOLD = 22;
+const BREAK = 90;
 
 const right = (r) => r.x + r.width;
 const bottom = (r) => r.y + r.height;
@@ -111,4 +116,4 @@ function touching(b, r, slack = 1) {
   return null;
 }
 
-module.exports = { snapMove, snapResize, touching, SNAP, SIZE_SNAP };
+module.exports = { snapMove, snapResize, touching, SNAP, SIZE_SNAP, HOLD, BREAK };

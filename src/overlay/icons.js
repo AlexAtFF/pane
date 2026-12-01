@@ -34,6 +34,12 @@ const ICONS = {
   // one line rising left to right, from faint (10%) to solid
   fade: `<defs><linearGradient id="pane-fade" gradientUnits="userSpaceOnUse" x1="4.5" y1="18.5" x2="19.5" y2="5.5"><stop offset="0" stop-color="currentColor" stop-opacity="0.1"/><stop offset="1" stop-color="currentColor" stop-opacity="1"/></linearGradient></defs><path d="M4.5 18.5 19.5 5.5" stroke="url(#pane-fade)" stroke-width="2.6"/>`,
   lock: `<rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>`,
+  toolLine: `<path d="M5 19 19 5"/>`,
+  toolArrow: `<path d="M5 19 18 6"/><path d="M10 6h8v8"/>`,
+  toolBox: `<rect x="4.5" y="6" width="15" height="12" rx="1.5"/>`,
+  toolCircle: `<ellipse cx="12" cy="12" rx="8" ry="7"/>`,
+  laser: `<circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2 2M16 16l2 2M18 6l-2 2M8 16l-2 2"/>`,
+  liquify: `<path d="M4 15c3-1 4-6 8-6s5 5 8 4"/><path d="M4 19c3-1 4-4 8-4s5 3 8 2" opacity="0.55"/><circle cx="12" cy="6" r="2.2"/>`,
   undo: `<path d="M9 7.5 5 11.5l4 4"/><path d="M5.5 11.5h8.2a4.8 4.8 0 0 1 0 9.6H11"/>`,
   trash: `<path d="M5 7h14M10 4.5h4M7 7l.8 11.2a1.6 1.6 0 0 0 1.6 1.5h5.2a1.6 1.6 0 0 0 1.6-1.5L17 7"/>`,
   copy: `<rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/>`,

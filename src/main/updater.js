@@ -61,8 +61,11 @@ function view() {
   return { ...state };
 }
 
+let lastError = null; // why the last check failed (shown by "Check for updates"), or null
+
 async function check() {
   if (!enabled() || state.status === 'downloading' || state.status === 'installing') return view();
+  lastError = null;
   try {
     const res = await net.fetch(API, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Pane-updater' }, cache: 'no-store' });
     if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
@@ -79,9 +82,20 @@ async function check() {
     release = { version, url, size: Number(asset.size) || 0, page: String(data.html_url || '') };
     if (state.status !== 'available' || state.version !== version) set({ status: 'available', version, from: current() });
   } catch (err) {
+    lastError = err.message || 'the check failed';
     console.warn('[update] check failed:', err.message);
   }
   return view();
+}
+
+/** "Check for updates" (right-click menu): check now and say what came of it. */
+async function checkNow() {
+  if (!enabled()) return { text: 'Updates are checked by the installed Pane only', kind: 'info' };
+  const v = await check();
+  if (lastError) return { text: "Couldn't reach GitHub to check for updates", kind: 'error' };
+  if (v.status === 'available') return { text: `Pane ${v.version} is out: click Update at the top right`, kind: 'info' };
+  if (v.status === 'downloading' || v.status === 'installing') return { text: 'The update is already being installed', kind: 'info' };
+  return { text: `Pane is up to date (${current()})`, kind: 'info' };
 }
 
 function start(onChange) {
@@ -228,4 +242,4 @@ async function install({ reopen = [], quit }) {
   return view();
 }
 
-module.exports = { start, check, install, view, compare, enabled, WORK };
+module.exports = { start, check, checkNow, install, view, compare, enabled, WORK };

@@ -68,6 +68,13 @@ function show(pw, manager) {
     { label: 'Close window', ...hint('Ctrl+W'), click: () => pw.win.close() },
     { label: 'Quit Pane', ...hint('Ctrl+Q'), click: () => app.quit() },
     { type: 'separator' },
+    {
+      label: 'Check for updates',
+      click: async () => {
+        const result = await require('./updater').checkNow();
+        if (!pw.destroyed) pw.toOverlay('toast', result);
+      },
+    },
     { label: `Pane ${app.getVersion()}`, enabled: false },
   ];
 

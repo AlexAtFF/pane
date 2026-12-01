@@ -20,7 +20,8 @@
 // panel whether to see it (and whether to see that person's drawings) - that choice is local.
 //
 // Drawing: a stroke is { id, c (colour '#rrggbb'), s (line width, fraction of the picture's
-// height), t (0 pen, 1 highlighter, 2 eraser), f (seconds until it fades by itself, 0 = stays),
+// height), t (0 pen, 1 highlighter, 2 eraser, 3 line, 4 arrow, 5 box, 6 circle, 7 laser, 8 liquify;
+// see draw.js), r (a shape's points replacing the last ones), f (seconds until it fades by itself, 0 = stays),
 // p: [x, y, x, y, ...] } with x/y as
 // fractions of the picture (0..1), so it lands on the same spot whatever size each window is.
 // A stroke arrives in pieces while it is drawn ('seg'). The host keeps everything drawn on the
@@ -98,10 +99,13 @@ function cleanDraw(m, maxPairs = DRAW_SEG_POINTS) {
   const c = typeof m.c === 'string' && /^#[0-9a-f]{6}$/i.test(m.c) ? m.c.toLowerCase() : DRAW_COLORS[Number.isInteger(m.c) ? m.c : 0] || DRAW_COLORS[0];
   const oldSize = Number.isInteger(m.w) ? [0.0025, 0.005, 0.009, 0.016][m.w] : null;
   const s = typeof m.s === 'number' && Number.isFinite(m.s) ? Math.min(Math.max(m.s, 0.0008), 0.2) : oldSize || 0.005;
-  const t = Number.isInteger(m.t) && m.t >= 0 && m.t < 3 ? m.t : 0;
+  // 0 pen 1 highlighter 2 eraser 3 line 4 arrow 5 box 6 circle 7 laser 8 liquify (draw.js)
+  const t = Number.isInteger(m.t) && m.t >= 0 && m.t < 9 ? m.t : 0;
   const fs = m.f === true || m.f === 1 ? 3 : typeof m.f === 'number' && Number.isFinite(m.f) ? Math.min(Math.max(m.f, 0), 30) : 0;
-  const f = t === 2 ? 0 : fs;
-  return { op, id, c, s, t, f, p };
+  const f = t === 2 || t === 8 ? 0 : fs;
+  const out = { op, id, c, s, t, f, p };
+  if (m.r) out.r = 1; // a shape's points, replacing the ones before (it is being dragged)
+  return out;
 }
 
 /** "pane://party/abc123" (or just the code) -> host peer id, or null. */
@@ -893,7 +897,8 @@ class Party {
         // a fading line: passed on, not kept (it is gone in a few seconds anyway)
       } else {
         const s = this.strokes.get(id);
-        if (s) {
+        if (s && d.r) s.p = [...d.p];
+        else if (s) {
           if (s.p.length < DRAW_STROKE_POINTS * 2) s.p.push(...d.p.slice(0, DRAW_STROKE_POINTS * 2 - s.p.length));
         }
         else this.strokes.set(id, { id, c: d.c, s: d.s, t: d.t, p: [...d.p] });

@@ -43,6 +43,7 @@ module.exports = async ({ app, manager }) => {
         result = await D.inked(pw);
       } else if (c.op === 'chat-text') result = await D.inSide(pw, `[...document.querySelectorAll('.msg .text')].map((m) => m.textContent + ' [' + Math.round(m.getBoundingClientRect().height) + 'px]').join(' | ')`);
       else if (c.op === 'reacts') result = reacts.slice();
+      else if (c.op === 'band') result = JSON.parse(await require('./lib').inOverlay(pw, `(() => { const c = document.querySelector('#draw'); const d = c.getContext('2d').getImageData(Math.round(c.width * 0.7), Math.round(c.height * 0.62), Math.round(c.width * 0.3), Math.round(c.height * 0.1)).data; let n = 0, sx = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128) { n++; sx += (i / 4) % Math.round(c.width * 0.3); } return JSON.stringify({ n, x: n ? +(0.7 + sx / n / c.width).toFixed(3) : null }); })()`));
       else if (c.op === 'rename') {
         // double-click my name, type a new one, pick a colour, then click somewhere else
         await D.inSide(pw, `document.querySelector('.member.me .name').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);

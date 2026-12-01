@@ -880,3 +880,9 @@ body.erasing #tb-tool.on {
   accent-color: var(--accent);
   cursor: pointer;
 }
+
+.dd-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.08);
+}

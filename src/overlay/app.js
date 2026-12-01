@@ -353,57 +353,16 @@ document.addEventListener('mousedown', (e) => {
   if (e.target.closest('button')) e.preventDefault();
 });
 
-// ---- window magnets: the click when a window snaps onto another -------------------------
+// ---- window magnets: the sound when a window snaps onto another ------------------------
 
-let clickAudio = null;
-/** A short metallic "tchk": a bright tick, a clink and a little low thunk, made on the spot. */
+// A short ceramic "snap" (sounds/magnet-snap.wav). Loaded once, played from the start each time.
+const snapSound = new Audio('sounds/magnet-snap.wav');
+snapSound.preload = 'auto';
+snapSound.volume = 0.7;
 function magnetClick() {
   try {
-    const ctx = (clickAudio ||= new AudioContext());
-    if (ctx.state === 'suspended') ctx.resume();
-    const t = ctx.currentTime + 0.005;
-    const out = ctx.createGain();
-    out.gain.value = 0.32;
-    out.connect(ctx.destination);
-    // tick: a few ms of noise through a high band-pass
-    const noise = ctx.createBuffer(1, Math.round(ctx.sampleRate * 0.03), ctx.sampleRate);
-    const data = noise.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length) ** 3;
-    const tick = ctx.createBufferSource();
-    tick.buffer = noise;
-    const band = ctx.createBiquadFilter();
-    band.type = 'bandpass';
-    band.frequency.value = 3600;
-    band.Q.value = 6;
-    const tickGain = ctx.createGain();
-    tickGain.gain.value = 1.6;
-    tick.connect(band).connect(tickGain).connect(out);
-    tick.start(t);
-    // clink: two metallic partials falling quickly
-    for (const [freq, level, length] of [[2350, 0.32, 0.09], [3720, 0.16, 0.06]]) {
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, t);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.82, t + length);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(level, t);
-      g.gain.exponentialRampToValueAtTime(0.0005, t + length);
-      osc.connect(g).connect(out);
-      osc.start(t);
-      osc.stop(t + length + 0.02);
-    }
-    // thunk: the two windows meeting
-    const low = ctx.createOscillator();
-    low.type = 'sine';
-    low.frequency.setValueAtTime(210, t + 0.004);
-    low.frequency.exponentialRampToValueAtTime(90, t + 0.07);
-    const lg = ctx.createGain();
-    lg.gain.setValueAtTime(0.0001, t);
-    lg.gain.exponentialRampToValueAtTime(0.5, t + 0.006);
-    lg.gain.exponentialRampToValueAtTime(0.0005, t + 0.09);
-    low.connect(lg).connect(out);
-    low.start(t);
-    low.stop(t + 0.12);
+    snapSound.currentTime = 0;
+    snapSound.play().catch(() => {});
   } catch {}
 }
 
@@ -1097,11 +1056,11 @@ pane.on('party-prefs', (p) => {
   draw.setPrefs(p);
 });
 pane.on('magnet', ({ edge, sound }) => {
-  const glow = $('#snap-glow');
-  glow.dataset.edge = edge;
-  glow.classList.remove('show');
-  void glow.offsetWidth; // restart the animation
-  glow.classList.add('show');
+  const seam = $('#snap-seam');
+  seam.dataset.edge = edge;
+  seam.classList.remove('show');
+  void seam.offsetWidth; // restart the animation
+  seam.classList.add('show');
   if (sound) magnetClick();
 });
 pane.on('draw-tool', (t) => draw.setTool(t));
