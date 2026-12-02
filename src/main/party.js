@@ -38,10 +38,13 @@
 //     first window's picture). A guest's Pane opens a window per panel, puts it in the same
 //     place relative to its own first window (once, when the panel appears), and says 'here' on
 //     that channel; the host answers with that panel's queue, drawings and state.
-//   - A guest asks for one of its own windows to become a panel with 'panel-req' (the host
-//     opens a window for it; the asker's window is adopted instead of a new one being opened).
-//   - A guest who closes a panel's window says 'gone' and is no longer waited for there; a panel
-//     the host takes out closes the windows it opened on the guests' side.
+//   - A guest asks for one of its own windows to become a panel with 'panel-req' (with where it
+//     sits beside the guest's first party window; the host opens a window for it in that same
+//     place beside its own first window, so it lands there for everyone; the asker's window is adopted instead of a new one being opened).
+//   - The party is the same set of windows for everyone. Whoever takes a panel out (Back, closing
+//     its window, the menu) takes it out for all: a guest says 'gone' and the host removes it. On
+//     every PC a window Pane opened for that panel closes; one the person added themselves stays
+//     open, out of the party.
 // Older Panes ignore 'sub' and 'panels': they simply see the first window only.
 //
 // Everything that arrives from another PC is untrusted: validate() checks every message,
@@ -319,7 +322,7 @@ class Party {
     if (this.parent) {
       // A further panel: the first window deals with who is here, names and chat.
       if (msg.type === 'here') return void this.panelJoined(from);
-      if (msg.type === 'gone') return void this.dropMember(from);
+      if (msg.type === 'gone') return void this.panelRemovedBy(from);
       if (['hello', 'rename', 'chat', 'react', 'ping', 'sub', 'panel-req'].includes(msg.type)) return;
     }
     if (msg.type === 'hello') {
@@ -523,6 +526,23 @@ class Party {
     this.send(from, this.sharedState());
   }
 
+  /**
+   * Host, a further panel: a guest took this panel out (Back, closing its window, the menu).
+   * The party is the same set of windows for everyone, so it goes for everyone. Here the window
+   * closes if Pane opened it for the party; the host's own window stays open, out of the party.
+   */
+  panelRemovedBy(from) {
+    const who = this.parent.members.get(from);
+    if (!who || this.closed) return;
+    const root = this.parent;
+    const pw = this.pw;
+    const made = !!this.req;
+    this.end(made ? null : `${who.name} took this window out of the watch party.`);
+    root.sendPanels();
+    root.noteAll(`${who.name} removed a window`);
+    if (made && !pw.destroyed) pw.win.close();
+  }
+
   /** Host: where a panel's window sits, in widths of the first window's picture from its top-left corner. */
   layoutOf(pw) {
     try {
@@ -582,7 +602,8 @@ class Party {
     if (this.kids.size >= MAX_PANELS - 1) return void pw.toOverlay('toast', { kind: 'error', text: `A watch party can have ${MAX_PANELS} windows at most` });
     const n = crypto.randomBytes(4).toString('hex');
     this.adopt.set(n, pw);
-    this.send(this.hostId, { type: 'panel-req', link: pw.source ? pw.source.url : null, n });
+    // with where it sits beside my first party window, so it lands there for everyone
+    this.send(this.hostId, { type: 'panel-req', link: pw.source ? pw.source.url : null, n, at: this.layoutOf(pw) });
     pw.toOverlay('toast', { kind: 'info', text: 'Adding this window to the watch party…' });
   }
 
@@ -597,7 +618,9 @@ class Party {
     if (msg.link && !source) return;
     const wins = this.windows();
     const pw = this.pw.manager.create(source, { near: wins[wins.length - 1] });
-    this.seatBeside(pw);
+    // where the guest has it beside their first party window, if that spot is free here; else beside the party's windows
+    const at = cleanRect(msg.at);
+    if (!at || !this.placeAt(pw, at, true)) this.seatBeside(pw);
     const member = this.members.get(from);
     this.addPanel(pw, { peer: from, n });
     if (member) this.noteAll(`${member.name} added a window`);
@@ -660,8 +683,7 @@ class Party {
     const items = [];
     for (const it of list.slice(0, MAX_PANELS - 1)) {
       if (!it || typeof it.id !== 'string' || !/^[a-z0-9]{4,16}$/.test(it.id) || items.some((x) => x.id === it.id)) continue;
-      const [x, y, w, h] = [num(it.x), num(it.y), num(it.w), num(it.h)];
-      const rect = x !== null && y !== null && w !== null && h !== null && Math.abs(x) <= 20 && Math.abs(y) <= 20 && w >= 0.05 && w <= 10 && h >= 0.03 && h <= 10 ? { x, y, w, h } : null;
+      const rect = cleanRect(it);
       items.push({ id: it.id, rect, by: typeof it.by === 'string' ? it.by : null, n: typeof it.n === 'string' ? it.n : null });
     }
     for (const [id, kid] of [...this.kids]) {
@@ -691,11 +713,19 @@ class Party {
    *  the party panel has finished sliding out of it). */
   placeSoon(kid, rect, tries = 0) {
     if (this.closed || kid.closed || kid.pw.destroyed) return;
-    if ((this.pw.slide || !kid.pw.overlay) && tries < 40) return void setTimeout(() => this.placeSoon(kid, rect, tries + 1), 100);
+    if (this.pw.slide && tries < 40) return void setTimeout(() => this.placeSoon(kid, rect, tries + 1), 100);
+    this.placeAt(kid.pw, rect, false);
+  }
+
+  /**
+   * Put a window where `rect` says, relative to this PC's first party window (see layoutOf).
+   * `free`: only if it would not lie on another of the party's windows. True if it was placed.
+   */
+  placeAt(pw, rect, free) {
     try {
       const drag = require('./native-drag');
       const P = drag.pixelRect(this.pw.win);
-      if (!P) return;
+      if (!P) return false;
       const side = Math.round(this.pw.shownPx * this.scaleOf(this.pw));
       const vw = Math.max(1, P.width - side);
       const shift = side && rect.x * vw >= vw - 2 ? side : 0; // right of the first window: past its party panel
@@ -705,8 +735,16 @@ class Party {
       let bottom = P.y + Math.round((rect.y + rect.h) * vw);
       if (top === P.y && Math.abs(bottom - top - P.height) <= 3) bottom = top + P.height; // the same row: exactly as tall
       const to = { x: left, y: top, width: Math.max(120, right - left), height: Math.max(80, bottom - top) };
-      if (this.onScreen(to)) this.moveTo(kid.pw, to);
-    } catch {}
+      if (!this.onScreen(to)) return false;
+      if (free) {
+        const hit = (r) => Math.min(to.x + to.width, r.x + r.width) - Math.max(to.x, r.x) > 2 && Math.min(to.y + to.height, r.y + r.height) - Math.max(to.y, r.y) > 2;
+        if (this.windows().some((w) => w !== pw && hit(drag.pixelRect(w.win) || { x: 0, y: 0, width: 0, height: 0 }))) return false;
+      }
+      this.moveTo(pw, to);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ---- what the local user does --------------------------------------------------------
@@ -1296,15 +1334,18 @@ class Party {
   leave() {
     if (this.closed) return;
     if (this.parent) {
-      // A further panel: only this window leaves. The host's takes the panel out for everyone.
+      // A further panel: this window leaves, and the panel goes for everyone (the party is the
+      // same set of windows on every PC). A guest tells the host, who takes it out.
       const root = this.parent;
       if (!this.isHost) {
-        root.declined.add(this.ch);
+        root.declined.add(this.ch); // until the host's new list arrives without it
         this.send(this.hostId, { type: 'gone' });
       }
       this.end('This window is no longer in the watch party.');
-      if (this.isHost) root.sendPanels();
-      else root.push();
+      if (this.isHost) {
+        root.sendPanels();
+        root.noteAll(`${root.name} removed a window`);
+      } else root.push();
       return;
     }
     if (process.env.PANE_PROBE) console.log('[party] leave', new Error().stack.split(String.fromCharCode(10)).slice(2, 6).join(' | '));
@@ -1338,6 +1379,13 @@ class Party {
       if (text) this.toast(text);
     }
   }
+}
+
+/** Where a panel's window sits (party.js layoutOf), from anywhere -> { x, y, w, h } or null. */
+function cleanRect(it) {
+  if (!it || typeof it !== 'object') return null;
+  const [x, y, w, h] = [num(it.x), num(it.y), num(it.w), num(it.h)];
+  return x !== null && y !== null && w !== null && h !== null && Math.abs(x) <= 20 && Math.abs(y) <= 20 && w >= 0.05 && w <= 10 && h >= 0.03 && h <= 10 ? { x, y, w, h } : null;
 }
 
 /** Keep the name colour in settings, so it is the same next time. */

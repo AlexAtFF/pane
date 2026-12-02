@@ -89,12 +89,12 @@ module.exports = async ({ app, manager }) => {
     const wins = [...manager.windows].filter((w) => !w.destroyed);
     const c = wins.find((w) => w !== a && w !== b);
     if (c) c.audio.muted = true;
-    log('guest added a window', { guest: g5, hostWindows: wins.length, hostThird: c ? { ...brief(c), isPanel: !!(c.party && c.party.parent === a.party) } : null, panels: a.party.view().panels });
+    log('guest added a window', { guest: g5, hostWindows: wins.length, hostThird: c ? { ...brief(c), isPanel: !!(c.party && c.party.parent === a.party), layout: a.party.layoutOf(c) } : null, panels: a.party.view().panels });
 
-    // ---- the guest closes its second panel: nobody waits for it ----
-    await ask({ op: 'close', index: 1 });
+    // ---- the guest closes its second panel: it goes for everyone (the host's own window stays open, out of the party) ----
+    const g6a = await ask({ op: 'close', index: 1 });
     await sleep(2500);
-    log('guest closed its second panel', { membersInSecond: b.party.members.size, waiting: b.party.waiting, hostStillPlaying: !b.state.paused, firstMembers: a.party.memberList.length });
+    log('guest closed its second panel', { hostSecondInParty: !!b.party, hostSecondStillOpen: !b.destroyed, panels: a.party.view().panels, note: a.party.note && a.party.note.text, guest: g6a.panels, firstMembers: a.party.memberList.length });
 
     // ---- the host takes the third out, then ends ----
     if (c && c.party) c.party.leave();

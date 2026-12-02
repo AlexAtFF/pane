@@ -119,13 +119,15 @@ const commands = {
   'window:exit-fullscreen': (pw) => pw.win.isFullScreen() && pw.win.setFullScreen(false),
   'window:pin': (pw) => pw.togglePin(),
   // Dragging by the video: the magnets between Pane windows decide how (src/main/magnets.js).
-  'window:drag': (pw) => magnets.startDrag(pw),
+  // by the video: a window by itself moves; one stuck to others takes the whole group along
+  'window:drag': (pw) => magnets.startVideoDrag(pw),
   'window:drag-end': (pw) => {
     drag.stop(pw.win);
     magnets.pointerUp(pw);
   },
   // Dragging a whole group of stuck-together windows by one of its seams.
-  'group:drag': (pw) => magnets.startGroupDrag(pw),
+  // by the grip on a seam: this window is pulled off the ones it is stuck to (it takes force)
+  'group:drag': (pw) => magnets.startDrag(pw),
 
   menu: (pw, _payload, manager) => menu.show(pw, manager),
   'menu:close': (pw, _payload, manager) => menu.showClose(pw, manager),
@@ -162,7 +164,7 @@ const queries = {
     } catch {}
     return { name: party.savedName(), invite: party.parseInvite(text) && /^pane:\/\/party\//i.test(text) ? text : null };
   },
-  'side:init': (pw) => ({ party: pw.party ? pw.party.view() : { active: false }, drawTool: pw.drawTool, prefs: pw.partyPrefs, config: publicConfig() }),
+  'side:init': (pw) => ({ seams: magnets.seamsFor(pw, true), party: pw.party ? pw.party.view() : { active: false }, drawTool: pw.drawTool, prefs: pw.partyPrefs, config: publicConfig() }),
   history: (_pw, { provider }) => (providers.get(provider) ? history.list(provider) : []),
   // Sign-in brought over from the user's browser (see accounts.js importCookies).
   'import-signin': (_pw, { provider, text }, manager) => manager.importSignIn(String(provider), String(text || '')),

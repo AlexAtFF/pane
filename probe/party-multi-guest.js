@@ -60,10 +60,15 @@ module.exports = async ({ app, manager }) => {
         const mine = manager.create(C);
         await waitFor(() => mine.state.ready && mine.state.time > 20, 45000);
         const before = [...manager.windows].filter((w) => !w.destroyed).length;
+        // magneted under my first party window: that is where it should appear for everyone
+        const F = drag.pixelRect(pw.win);
+        pw.party.moveTo(mine, { x: F.x, y: F.y + F.height, width: F.width - Math.round(pw.shownPx * 1.75), height: F.height });
+        await sleep(400);
+        const myLayout = pw.party.layoutOf(mine);
         manager.addToParty(mine);
         await waitFor(() => !!mine.party, 20000);
         await sleep(1500);
-        result = { windowsBefore: before, windowsAfter: [...manager.windows].filter((w) => !w.destroyed).length, adopted: !!(mine.party && mine.party.parent === pw.party && !mine.party.made), ...report() };
+        result = { windowsBefore: before, windowsAfter: [...manager.windows].filter((w) => !w.destroyed).length, adopted: !!(mine.party && mine.party.parent === pw.party && !mine.party.made), myLayout, stayedPut: JSON.stringify(pw.party.layoutOf(mine)) === JSON.stringify(myLayout) };
       } else if (c.op === 'close') {
         live()[c.index].win.close();
         await sleep(500);

@@ -115,10 +115,10 @@ module.exports = async ({ app, manager }) => {
     magnets.startDrag(b);
     const m1 = { ...mouse };
     const off = [];
-    await glide(m1.x + 640, m1.y + 40, 80, (i) => i % 5 === 0 && off.push([mouse.x - m1.x, px(b).x - seat.x, magnets.state().phase]));
+    await glide(m1.x + 800, m1.y + 40, 80, (i) => i % 5 === 0 && off.push([mouse.x - m1.x, px(b).x - seat.x, magnets.state().phase]));
     await sleep(250);
     const st3 = magnets.state();
-    log('3 pulled off', { mouseToWindow: off, state: st3, withTheMouse: px(b).x - seat.x === 640 && px(b).y - seat.y === 40, popped: events('magnet-tension').some((e) => e.pop) });
+    log('3 pulled off', { mouseToWindow: off, state: st3, withTheMouse: px(b).x - seat.x === 800 && px(b).y - seat.y === 40, popped: events('magnet-tension').some((e) => e.pop) });
     mouse.down = false;
     await sleep(500);
     log('3 dropped free', { state: magnets.state(), sizeKept: px(b).width === seat.width, clicks: events('magnet').length });
@@ -126,7 +126,7 @@ module.exports = async ({ app, manager }) => {
     // ---- 4. put it back, then slide it along A: stays flush, no new click, lines up again on the drop ----
     mouse.down = true;
     magnets.startDrag(b);
-    await glide(mouse.x - 636, mouse.y - 36, 70);
+    await glide(mouse.x - 796, mouse.y - 36, 70);
     await sleep(300);
     mouse.down = false;
     await sleep(700);
@@ -140,6 +140,26 @@ module.exports = async ({ app, manager }) => {
     mouse.down = false;
     await sleep(700);
     log('4 slide along the seam', { reseated, sliding, afterDrop: { flush: px(b).x === A.x + A.width, topsInLine: px(b).y === A.y } });
+
+    // ---- 4b. what the overlay asks for: the video drags the group, the grip on a seam pulls a window off ----
+    {
+      const { commands } = require('../src/main/commands');
+      mouse.down = true;
+      commands['window:drag'](b);
+      const byVideo = magnets.state();
+      mouse.down = false;
+      await sleep(500);
+      mouse.down = true;
+      commands['group:drag'](b);
+      const byGrip = magnets.state();
+      const s0 = px(b);
+      await glide(mouse.x + 300, mouse.y, 40); // well short of letting go
+      await sleep(80);
+      const gave = px(b).x - s0.x;
+      mouse.down = false;
+      await sleep(700);
+      log('4b video drags the group, the grip pulls', { byVideo: byVideo && byVideo.kind, byGrip: byGrip && [byGrip.kind, byGrip.phase], windowGaveAfter300px: gave, sprangBack: px(b).x === s0.x });
+    }
 
     // ---- 5. drag the group (A+B) by its seam, up against C ----
     sent.length = 0;

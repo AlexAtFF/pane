@@ -30,10 +30,14 @@ const DIP = {
   SEAT_OUT: 22, // a light (same-drag) seat lets go beyond this
   ALIGN: 16, // seated windows line up within this
   ALIGN_FLAT: 9, // ...and are held exactly in line within this
-  PULL: 315, // mouse travel that would pull a settled window all the way off (140, then 210, then the owner asked for 50% stiffer again)
+  PULL: 420, // mouse travel that would pull a settled window all the way off (140, 210, 315, then 420 with STIFF: the owner kept asking for stiffer)
   MIN_OVERLAP: 24, // windows must share at least this much edge to hold on to each other
 };
 const RELEASE = 0.86; // how far along PULL a settled window lets go
+// How little a held window gives before it lets go. At 1 it came away with the mouse (up to three
+// quarters of the mouse's travel) and felt loose; the owner asked for "10 times stiffer": it now
+// gives a tenth of that (about 27 DIPs at most), then breaks free and jumps to the mouse.
+const STIFF = 10;
 const CATCH_CURVE = 0.65; // < 1: the gap closes faster and faster as it gets smaller
 
 const right = (r) => r.x + r.width;
@@ -64,7 +68,7 @@ function pull(o, k) {
   const range = DIP.PULL * k;
   const v = Math.max(0, o) / range;
   if (v >= RELEASE) return { d: o, u: 1, released: true };
-  return { d: o * v * v, u: v / RELEASE, released: false };
+  return { d: (o * v * v) / STIFF, u: v / RELEASE, released: false };
 }
 
 // ---- catching ---------------------------------------------------------------------------------
@@ -343,4 +347,4 @@ function groupScaler(members, edge, k = 1) {
   return { layout, solve, edgeAt, start: edgeAt(layout(1)), ids: [...seen] };
 }
 
-module.exports = { DIP, RELEASE, touching, pull, catchGap, detent, settle, links, group, seams, groupScaler, OPPOSITE, EDGE_FACING };
+module.exports = { DIP, RELEASE, STIFF, touching, pull, catchGap, detent, settle, links, group, seams, groupScaler, OPPOSITE, EDGE_FACING };

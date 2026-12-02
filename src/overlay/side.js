@@ -7,6 +7,7 @@ import { $, el } from './util.js';
 import { icon } from './icons.js';
 import { COLORS, SIZE_MIN, SIZE_MAX, FADES, TOOLS, TOOL_NAMES } from './draw.js';
 import { EMOJI_GROUPS } from './emoji-data.js';
+import { createMagnetFx } from './magnet-fx.js';
 
 let party = { active: false };
 let tool = { on: false, color: COLORS[0], size: 0.005, kind: 'pen', fade: 0 };
@@ -610,6 +611,19 @@ pane.on('party-chat', (m) => {
   list.append(chatLine(m));
   if (stick || m.me) list.scrollTop = list.scrollHeight;
 });
+// Window magnets: while the panel is open its right edge is the window's, so a snap there, the
+// tension of a pull and the group handle show here (the sound stays the overlay's).
+const fxCtx = { cfg: null };
+const magnetFx = createMagnetFx({ pane, ctx: fxCtx });
+pane.on('magnet', (hit) => magnetFx.snap({ ...hit, sound: false }));
+pane.on('magnet-tension', (t) => magnetFx.tension(t));
+pane.on('magnet-seams', (seams) => magnetFx.seams(seams));
+pane.on('config', (cfg) => {
+  fxCtx.cfg = cfg;
+});
+document.documentElement.addEventListener('mouseenter', () => document.body.classList.add('ui'));
+document.documentElement.addEventListener('mouseleave', () => document.body.classList.remove('ui'));
+
 pane.on('party-prefs', (p) => {
   prefs = p || {};
   renderMembers();
@@ -625,6 +639,8 @@ pane.on('draw-tool', (t) => {
     party = init.party && init.party.active ? init.party : { active: false };
     tool = { ...tool, ...(init.drawTool || {}) };
     prefs = init.prefs || {};
+    fxCtx.cfg = init.config || null;
+    magnetFx.seams(init.seams);
   }
   render();
   renderChat();

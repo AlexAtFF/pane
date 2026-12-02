@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
     <title>Watch party</title>
+    <link rel="stylesheet" href="magnet-fx.css" />
     <link rel="stylesheet" href="side.css" />
   </head>
   <!-- The watch party panel: its own view beside the video (PlayerWindow.toggleSide), sliding
@@ -80,6 +81,12 @@
       <div class="pk-tabs"></div>
       <div class="pk-body"></div>
     </div>
+
+    <!-- window magnets on the panel's own edges (magnet-fx.js), as in the overlay -->
+    <div id="snap-glow" aria-hidden="true"></div>
+    <div id="snap-seam" aria-hidden="true"><i></i><i></i></div>
+    <div id="snap-tension" aria-hidden="true"></div>
+    <div id="seam-handles"></div>
 
     <script type="module" src="side.js"></script>
   </body>

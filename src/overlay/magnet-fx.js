@@ -236,6 +236,7 @@ export function createMagnetFx({ pane, ctx }) {
   // ---- 'magnet': a window caught on this one ---------------------------------------------------
 
   function snap(hit) {
+    if (hit && hit.only === 'sound') return void click(); // the look is the party panel's (its edge)
     if (!hit || !hit.edge) return;
     const h = { from: 0, to: 1, at: 0.5, ...hit };
     const kind = settings().animation;
@@ -283,7 +284,7 @@ export function createMagnetFx({ pane, ctx }) {
   function handle(seam) {
     const zone = el('div', 'seam-handle');
     zone.dataset.edge = seam.edge;
-    zone.dataset.tip = 'Drag to move these windows together';
+    zone.dataset.tip = 'Drag to pull this window off';
     zone.append(el('i'));
     const W = window.innerWidth;
     const H = window.innerHeight;

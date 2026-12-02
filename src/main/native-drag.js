@@ -98,6 +98,17 @@ function outerRect(hwnd) {
   return r;
 }
 
+/** The window's whole rectangle in pixels, invisible resize border included (what Electron's getBounds describes). */
+function outerPixelRect(win) {
+  if (!user32) return null;
+  try {
+    const r = outerRect(hwndOf(win));
+    return r ? { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** How far the window's real rectangle reaches past what is drawn, per side, in pixels. */
 function margins(hwnd) {
   const o = outerRect(hwnd);
@@ -228,4 +239,4 @@ function cancelSystemMove(win) {
   } catch {}
 }
 
-module.exports = { start, stop, styleWindow, pixelRect, setPixelSize, setPixelPosition, setPixelBounds, setPixelBoundsMany, cursorPixel, buttonDown, cancelSystemMove, isNative: () => !!user32 };
+module.exports = { start, stop, styleWindow, pixelRect, outerPixelRect, setPixelSize, setPixelPosition, setPixelBounds, setPixelBoundsMany, cursorPixel, buttonDown, cancelSystemMove, isNative: () => !!user32 };

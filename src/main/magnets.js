@@ -51,7 +51,7 @@ let recoil = null; // the windows giving way after a hit
 let springs = new Set(); // spring-back animations still running
 let seamTimer = null;
 const sentSeams = new WeakMap(); // window -> the seams it was last told (as text)
-const test = { cursor: null, button: null };
+const test = { cursor: null, button: null, area: null };
 
 const cursor = () => (test.cursor ? test.cursor() : drag.cursorPixel());
 const buttonDown = () => (test.button ? test.button() : drag.buttonDown());
@@ -82,6 +82,47 @@ function shared(r, other, edge) {
   const from = Math.max(0, lo / size);
   const to = Math.min(1, hi / size);
   return { from, to, at: (from + to) / 2 };
+}
+
+/**
+ * A window's width in parts: the overlay only covers the video; an open party panel is its own
+ * page right of it (and the site's live chat, which can show nothing of ours, right of that).
+ */
+function parts(pw, width) {
+  const k = scaleOf(pw);
+  const panels = Math.round(pw.shownPx * k);
+  const side = pw.sideOpen && pw.sideView ? Math.min(panels, Math.round(pw.sideWidth * k)) : 0;
+  return { width, panels, video: Math.max(1, width - panels), side, sideIsEdge: side > 0 && !pw.chatOpen };
+}
+
+/**
+ * Show a seam effect ('magnet', 'magnet-tension') on the page that owns that stretch of the
+ * window's edge: `d.from / to / at` are fractions of the whole window's edge. The right edge of a
+ * window with its party panel open is the panel's; a top or bottom edge is split between the
+ * video and the panel. The snap sound always plays in the overlay.
+ */
+function fx(pw, channel, d, width) {
+  if (pw.destroyed) return;
+  const g = parts(pw, width);
+  if (!g.panels || d.edge === 'left') return void pw.toOverlay(channel, d);
+  const soundOnly = () => d.sound && pw.toOverlay('magnet', { only: 'sound' });
+  if (d.edge === 'right') {
+    if (!g.sideIsEdge) return void pw.toOverlay(channel, d);
+    pw.toSide(channel, { ...d, sound: false });
+    return void soundOnly();
+  }
+  const cut = (a, b) => {
+    const from = Math.max(d.from * g.width, a);
+    const to = Math.min(d.to * g.width, b);
+    if (to - from < 3) return null;
+    const f = (v) => Math.min(1, Math.max(0, (v - a) / (b - a)));
+    return { ...d, from: f(from), to: f(to), at: f(Math.min(to, Math.max(from, (d.at === undefined ? (d.from + d.to) / 2 : d.at) * g.width))) };
+  };
+  const over = cut(0, g.video);
+  const beside = g.side ? cut(g.video, g.video + g.side) : null;
+  if (over) pw.toOverlay(channel, over);
+  else soundOnly();
+  if (beside) pw.toSide(channel, { ...beside, sound: false });
 }
 
 // ---- dragging ---------------------------------------------------------------------------------
@@ -138,7 +179,19 @@ function startDrag(pw) {
   session.timer = setInterval(step, STEP_MS);
 }
 
-/** The overlay says: the group this window belongs to is being dragged by one of its seams. */
+/**
+ * The video of a window was grabbed. Stuck to other windows, that drags all of them together;
+ * the grip on a seam is what pulls one window off (startDrag). A window by itself just moves.
+ */
+function startVideoDrag(pw) {
+  if (enabled() && !pw.win.isFullScreen() && !pw.win.isMaximized()) {
+    const all = items();
+    if (all.some((i) => i.pw === pw) && magnet.group(pw.win.id, all, scaleOf(pw)).length > 1) return void startGroupDrag(pw);
+  }
+  startDrag(pw);
+}
+
+/** Every window stuck together with this one is dragged as one (by the video of any of them). */
 function startGroupDrag(pw) {
   endSession(true);
   if (!enabled() || pw.win.isFullScreen() || pw.win.isMaximized()) return;
@@ -304,8 +357,8 @@ function caught(s, seat, others) {
   const mine = shifted(s.start.get(mover), s.off.x, s.off.y);
   const myEdge = magnet.EDGE_FACING[seat.side];
   const theirEdge = magnet.EDGE_FACING[magnet.OPPOSITE[seat.side]];
-  mover.toOverlay('magnet', { edge: myEdge, ...shared(mine, other.rect, myEdge), sound });
-  other.pw.toOverlay('magnet', { edge: theirEdge, ...shared(other.rect, mine, theirEdge), sound: false });
+  fx(mover, 'magnet', { edge: myEdge, ...shared(mine, other.rect, myEdge), sound }, mine.width);
+  fx(other.pw, 'magnet', { edge: theirEdge, ...shared(other.rect, mine, theirEdge), sound: false }, other.rect.width);
   if (animation() === 3) startRecoil(s, other, seat.side);
 }
 
@@ -397,8 +450,8 @@ function tension(s, u, pop) {
   for (const seat of s.seats) {
     const myEdge = magnet.EDGE_FACING[seat.side];
     const theirEdge = magnet.EDGE_FACING[magnet.OPPOSITE[seat.side]];
-    if (!s.pw.destroyed) s.pw.toOverlay('magnet-tension', { edge: myEdge, ...shared(mine, seat.o.rect, myEdge), t, pop: !!pop });
-    if (!seat.o.pw.destroyed) seat.o.pw.toOverlay('magnet-tension', { edge: theirEdge, ...shared(seat.o.rect, mine, theirEdge), t, pop: !!pop });
+    fx(s.pw, 'magnet-tension', { edge: myEdge, ...shared(mine, seat.o.rect, myEdge), t, pop: !!pop }, mine.width);
+    fx(seat.o.pw, 'magnet-tension', { edge: theirEdge, ...shared(seat.o.rect, mine, theirEdge), t, pop: !!pop }, seat.o.rect.width);
   }
 }
 
@@ -458,7 +511,11 @@ function onWillResize(pw, event, edge) {
       const fixedW = Math.round(f.w * k) + Math.round(it.pw.chatW() * k);
       return { id, pw: it.pw, rect: it.rect, vw: Math.max(1, it.rect.width - fixedW), fixedW, fixedH: Math.round(f.h * k), ratio: it.pw.ratio, minVw: Math.round(it.pw.minVideoWidth * k) };
     });
-    sizing = { pw, edge, at: now, cursor0: at, members, scaler: magnet.groupScaler(members, edge, k) };
+    const xs = members.map((m) => m.rect);
+    const x0 = Math.min(...xs.map((r) => r.x));
+    const y0 = Math.min(...xs.map((r) => r.y));
+    const box = { x: x0, y: y0, width: Math.max(...xs.map((r) => r.x + r.width)) - x0, height: Math.max(...xs.map((r) => r.y + r.height)) - y0 };
+    sizing = { pw, edge, at: now, cursor0: at, members, scaler: magnet.groupScaler(members, edge, k), guard: guardFor(box) };
   }
   sizing.at = now;
   event.preventDefault();
@@ -466,7 +523,20 @@ function onWillResize(pw, event, edge) {
   if (!at) return true;
   const across = edge.includes('left') || edge.includes('right');
   const moved = across ? at.x - sizing.cursor0.x : at.y - sizing.cursor0.y;
-  const rects = sizing.scaler.layout(sizing.scaler.solve(sizing.scaler.start + moved));
+  const want = sizing.scaler.solve(sizing.scaler.start + moved);
+  let got = groupFit(want);
+  if (!got.ok && want > 1) {
+    // it would run off the screen: the biggest size that still fits
+    let lo = 1;
+    let hi = want;
+    for (let i = 0; i < 16; i++) {
+      const mid = (lo + hi) / 2;
+      if (groupFit(mid).ok) lo = mid;
+      else hi = mid;
+    }
+    got = groupFit(lo);
+  }
+  const rects = got.rects;
   const list = [];
   for (const m of sizing.members) {
     const r = rects.get(m.id);
@@ -474,6 +544,86 @@ function onWillResize(pw, event, edge) {
   }
   drag.setPixelBoundsMany(list);
   return true;
+}
+
+// ---- a resize stops at the edge of the screen ---------------------------------------------------
+// A window (or a group) being made bigger stops growing where it meets the edge of the screen's
+// work area (the screen minus the taskbar). Only the sides that were on the screen when the drag
+// began are held there. Dragging a side grows the window evenly across; when that runs into the
+// screen's edge the window slides along it instead, and stops once it fills the room.
+
+/** The room a rectangle (visible pixels) has: its screen's work area, and which sides are inside it. */
+function guardFor(r) {
+  try {
+    const a = test.area ? test.area(r) : screen.dipToScreenRect(null, screen.getDisplayMatching(screen.screenToDipRect(null, r)).workArea);
+    if (!a) return null;
+    return { a, l: r.x >= a.x - 2, t: r.y >= a.y - 2, r: r.x + r.width <= a.x + a.width + 2, b: r.y + r.height <= a.y + a.height + 2 };
+  } catch {
+    return null;
+  }
+}
+
+/** How far (pixels) to slide `v` along an axis to bring it back inside. */
+function slideBy(g, v, axis) {
+  const [lo, hi, at, size, start, end] = axis === 'x' ? [g.l, g.r, v.x, v.width, g.a.x, g.a.x + g.a.width] : [g.t, g.b, v.y, v.height, g.a.y, g.a.y + g.a.height];
+  if (lo && at < start) return start - at;
+  if (hi && at + size > end) return end - (at + size);
+  return 0;
+}
+
+const insideGuard = (g, v) => (!g.l || v.x >= g.a.x - 2) && (!g.t || v.y >= g.a.y - 2) && (!g.r || v.x + v.width <= g.a.x + g.a.width + 2) && (!g.b || v.y + v.height <= g.a.y + g.a.height + 2);
+
+/**
+ * For one window's own resize (player-window.js, which works in DIPs): { fit(rect, edge) } slides
+ * `rect` along the screen's edge where a side-drag allows and says whether it is then on screen.
+ */
+function resizeGuard(pw) {
+  try {
+    const vis = drag.pixelRect(pw.win);
+    if (!vis) return null;
+    const g = guardFor(vis);
+    if (!g) return null;
+    // where a rectangle in DIPs would be seen: the start, plus how far each side has moved
+    const from = pw.win.getBounds();
+    // pixels per DIP, measured on the window itself (the display's figure can be a little off)
+    const outer = drag.outerPixelRect(pw.win);
+    const k = outer && from.width > 0 ? outer.width / from.width : scaleOf(pw);
+    const seen = (r) => {
+      const x = vis.x + Math.round((r.x - from.x) * k);
+      const y = vis.y + Math.round((r.y - from.y) * k);
+      const x1 = vis.x + vis.width + Math.round((r.x + r.width - from.x - from.width) * k);
+      const y1 = vis.y + vis.height + Math.round((r.y + r.height - from.y - from.height) * k);
+      return { x, y, width: x1 - x, height: y1 - y };
+    };
+    const dip = (px) => (px > 0 ? Math.ceil(px / k) : Math.floor(px / k));
+    return {
+      fit(r, edge) {
+        if (edge === 'left' || edge === 'right') r.y += dip(slideBy(g, seen(r), 'y'));
+        else if (edge === 'top' || edge === 'bottom') r.x += dip(slideBy(g, seen(r), 'x'));
+        return insideGuard(g, seen(r));
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** A group's layout at scale `s`, slid along the screen's edge where the drag allows: { rects, ok }. */
+function groupFit(s) {
+  const rects = sizing.scaler.layout(s);
+  const g = sizing.guard;
+  if (!g) return { rects, ok: true };
+  const box = () => {
+    const all = [...rects.values()];
+    const x = Math.min(...all.map((r) => r.x));
+    const y = Math.min(...all.map((r) => r.y));
+    return { x, y, width: Math.max(...all.map((r) => r.x + r.width)) - x, height: Math.max(...all.map((r) => r.y + r.height)) - y };
+  };
+  const edge = sizing.edge;
+  const axis = edge === 'left' || edge === 'right' ? 'y' : edge === 'top' || edge === 'bottom' ? 'x' : null;
+  const d = axis ? slideBy(g, box(), axis) : 0;
+  if (d) for (const r of rects.values()) r[axis] += d;
+  return { rects, ok: insideGuard(g, box()) };
 }
 
 /** A resize has ended. True if it was a group's. */
@@ -501,12 +651,16 @@ function refreshSeams() {
     if (pw.destroyed) continue;
     const me = all.find((i) => i.pw === pw);
     let list = [];
+    const beside = []; // the party panel's own (its right edge is the window's while it is open)
     if (me) {
       const k = scaleOf(pw);
       const panels = Math.round(pw.shownPx * k); // the party panel / live chat: not the overlay's
       const video = Math.max(1, me.rect.width - panels);
       for (const sm of magnet.seams(me.id, all, k)) {
-        if (sm.edge === 'right' && panels) continue;
+        if (sm.edge === 'right' && panels) {
+          if (parts(pw, me.rect.width).sideIsEdge) beside.push({ edge: sm.edge, from: sm.from, to: sm.to });
+          continue;
+        }
         if (sm.edge === 'top' || sm.edge === 'bottom') {
           // along the width: keep the part over the video, as fractions of the video's width
           const from = Math.min(1, (sm.from * me.rect.width) / video);
@@ -515,10 +669,11 @@ function refreshSeams() {
         } else list.push({ edge: sm.edge, from: sm.from, to: sm.to });
       }
     }
-    const text = JSON.stringify(list);
+    const text = JSON.stringify({ list, beside });
     if (sentSeams.get(pw) === text) continue;
     sentSeams.set(pw, text);
     pw.toOverlay('magnet-seams', list);
+    pw.toSide('magnet-seams', beside);
   }
 }
 
@@ -528,9 +683,10 @@ function refreshSoon() {
 }
 
 /** What a window's overlay asks for when it starts. */
-function seamsFor(pw) {
+function seamsFor(pw, panel) {
   try {
-    return JSON.parse(sentSeams.get(pw) || '[]');
+    const sent = JSON.parse(sentSeams.get(pw) || '{}');
+    return (panel ? sent.beside : sent.list) || [];
   } catch {
     return [];
   }
@@ -571,4 +727,4 @@ function state() {
   return session ? { kind: session.kind, phase: session.phase, system: session.system, off: { ...session.off }, contact: { ...session.contact } } : null;
 }
 
-module.exports = { init, startDrag, startGroupDrag, pointerUp, onWillMove, onMoved, onWillResize, onResized, onFocus, forget, rightOf, refreshSoon, refreshSeams, seamsFor, state, test, items };
+module.exports = { init, startDrag, startVideoDrag, startGroupDrag, pointerUp, onWillMove, onMoved, onWillResize, onResized, onFocus, forget, rightOf, refreshSoon, refreshSeams, seamsFor, resizeGuard, state, test, items };

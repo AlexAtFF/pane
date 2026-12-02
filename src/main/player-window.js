@@ -219,7 +219,7 @@ class PlayerWindow {
       event.preventDefault();
       const now = Date.now();
       // The shape the window had when this drag began ('resized' ends a drag).
-      if (!this.sizing || this.sizing.edge !== edge || now - this.sizing.at > 1500) this.sizing = { edge, from: win.getBounds() };
+      if (!this.sizing || this.sizing.edge !== edge || now - this.sizing.at > 1500) this.sizing = { edge, from: win.getBounds(), guard: magnets.resizeGuard(this) };
       this.sizing.at = now;
       const { from } = this.sizing;
       const f = this.frame();
@@ -227,15 +227,36 @@ class PlayerWindow {
       let vw = next.width - f.w - cw;
       if (edge === 'top' || edge === 'bottom') vw = Math.round((next.height - f.h) * this.ratio);
       vw = Math.max(vw, this.minVideoWidth);
-      const width = vw + cw + f.w;
-      const height = Math.round(vw / this.ratio) + f.h;
-      let x = from.x + Math.round((from.width - width) / 2);
-      let y = from.y + Math.round((from.height - height) / 2);
-      if (edge.includes('left')) x = from.x + from.width - width;
-      else if (edge.includes('right')) x = from.x;
-      if (edge.includes('top')) y = from.y + from.height - height;
-      else if (edge.includes('bottom')) y = from.y;
-      win.setBounds({ x, y, width, height });
+      const place = (v) => {
+        const width = v + cw + f.w;
+        const height = Math.round(v / this.ratio) + f.h;
+        let x = from.x + Math.round((from.width - width) / 2);
+        let y = from.y + Math.round((from.height - height) / 2);
+        if (edge.includes('left')) x = from.x + from.width - width;
+        else if (edge.includes('right')) x = from.x;
+        if (edge.includes('top')) y = from.y + from.height - height;
+        else if (edge.includes('bottom')) y = from.y;
+        return { x, y, width, height };
+      };
+      // Growing stops at the edge of the screen (magnets.js resizeGuard): the biggest size that fits.
+      const guard = this.sizing.guard;
+      const fits = (v) => {
+        const r = place(v);
+        return guard.fit(r, edge) ? r : null;
+      };
+      const startVw = from.width - f.w - cw;
+      let to = guard && vw > startVw ? fits(vw) : place(vw);
+      if (!to) {
+        let lo = startVw;
+        let hi = vw;
+        while (hi - lo > 1) {
+          const mid = Math.floor((lo + hi) / 2);
+          if (fits(mid)) lo = mid;
+          else hi = mid;
+        }
+        to = fits(lo) || place(lo);
+      }
+      win.setBounds(to);
     });
     // Moving: the magnets between Pane windows (magnets.js) place a dragged window themselves.
     win.on('will-move', (event) => {
@@ -332,6 +353,12 @@ class PlayerWindow {
     const wc = this.overlay.webContents;
     if (!wc.isDestroyed()) wc.send(`pane:${channel}`, data);
     if (this.sideView && SIDE_CHANNELS.has(channel) && !this.sideView.webContents.isDestroyed()) this.sideView.webContents.send(`pane:${channel}`, data);
+  }
+
+  /** To the party panel's page only (what happens on the panel's own edges: magnets.js). */
+  toSide(channel, data) {
+    if (this.destroyed || !this.sideView || this.sideView.webContents.isDestroyed()) return;
+    this.sideView.webContents.send(`pane:${channel}`, data);
   }
 
   winState() {

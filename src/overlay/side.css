@@ -886,3 +886,20 @@ body.erasing #tb-tool.on {
   margin: 4px 6px;
   background: rgba(255, 255, 255, 0.08);
 }
+
+/* ---- window magnets on the panel's edge (magnet-fx.css) --------------------------------
+   Only the grip itself takes the mouse here: the strip it sits in lies over the chat's
+   scrollbar. */
+.seam-handle {
+  pointer-events: none;
+  cursor: default;
+}
+
+.seam-handle i {
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.seam-handle.dragging i {
+  cursor: grabbing;
+}
