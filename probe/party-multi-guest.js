@@ -60,15 +60,22 @@ module.exports = async ({ app, manager }) => {
         const mine = manager.create(C);
         await waitFor(() => mine.state.ready && mine.state.time > 20, 45000);
         const before = [...manager.windows].filter((w) => !w.destroyed).length;
-        // magneted under my first party window: that is where it should appear for everyone
+        // my first window is another size than the host's (the party panel is as wide on both)
+        const F0 = drag.pixelRect(pw.win);
+        const side = Math.round(pw.shownPx * pw.party.scaleOf(pw));
+        const vw1 = Math.round((F0.width - side) * 0.7);
+        pw.party.moveTo(pw, { x: F0.x, y: F0.y, width: vw1 + side, height: Math.round((vw1 * 9) / 16) });
+        await sleep(500);
+        // magneted under my first party window, as wide as its picture and its party panel
+        // together: that is where, and how, it should appear for everyone
         const F = drag.pixelRect(pw.win);
-        pw.party.moveTo(mine, { x: F.x, y: F.y + F.height, width: F.width - Math.round(pw.shownPx * 1.75), height: F.height });
+        pw.party.moveTo(mine, { x: F.x, y: F.y + F.height, width: F.width, height: Math.round((F.width * 9) / 16) });
         await sleep(400);
         const myLayout = pw.party.layoutOf(mine);
         manager.addToParty(mine);
         await waitFor(() => !!mine.party, 20000);
         await sleep(1500);
-        result = { windowsBefore: before, windowsAfter: [...manager.windows].filter((w) => !w.destroyed).length, adopted: !!(mine.party && mine.party.parent === pw.party && !mine.party.made), myLayout, stayedPut: JSON.stringify(pw.party.layoutOf(mine)) === JSON.stringify(myLayout) };
+        result = { windowsBefore: before, windowsAfter: [...manager.windows].filter((w) => !w.destroyed).length, adopted: !!(mine.party && mine.party.parent === pw.party && !mine.party.made), myLayout, mine: { first: drag.pixelRect(pw.win), added: drag.pixelRect(mine.win) }, stayedPut: JSON.stringify(pw.party.layoutOf(mine)) === JSON.stringify(myLayout) };
       } else if (c.op === 'close') {
         live()[c.index].win.close();
         await sleep(500);

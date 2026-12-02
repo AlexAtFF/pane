@@ -9,6 +9,7 @@ import { keymap, comboOf, GLOBAL_LABELS } from './shortcuts.js';
 import { createHistory } from './history.js';
 import { createAccounts } from './accounts.js';
 import { createParty } from './party.js';
+import { createFriends } from './friends.js';
 import { createDraw } from './draw.js';
 import { createMagnetFx } from './magnet-fx.js';
 
@@ -845,6 +846,19 @@ function showToast(t) {
     if (!ctx.s.source) fillFromClipboard(true);
   } else {
     node.append(el('span', 'toast-text', t.text || ''));
+    // Buttons the main process asked for (a friend's invite: Join / Not now): each sends one
+    // command, or opens one of our boxes.
+    for (const b of Array.isArray(t.buttons) ? t.buttons.slice(0, 3) : []) {
+      const go = el('button', `pill-btn${b.primary ? ' primary' : ''}`, String(b.label || ''));
+      go.type = 'button';
+      go.tabIndex = -1;
+      go.addEventListener('click', () => {
+        if (Array.isArray(b.send)) pane.send(String(b.send[0]), b.send[1] || {});
+        if (b.ui === 'friends') friends.open();
+        dismiss();
+      });
+      node.append(go);
+    }
     if (t.action === 'accounts') {
       // A notice with something to do about it (e.g. "YouTube signed Pane out").
       const go = el('button', 'pill-btn primary', t.actionLabel || 'Open');
@@ -859,7 +873,7 @@ function showToast(t) {
   }
   box.replaceChildren(node);
   requestAnimationFrame(() => node.classList.add('in'));
-  toastTimer = setTimeout(dismiss, t.kind === 'link' ? 9000 : t.kind === 'notice' ? 15000 : 2600);
+  toastTimer = setTimeout(dismiss, Number(t.ms) > 0 ? Number(t.ms) : t.kind === 'link' ? 9000 : t.kind === 'notice' ? 15000 : 2600);
 }
 
 // ---- shortcuts sheet ----------------------------------------------------------------------
@@ -990,6 +1004,7 @@ $('#history-back').addEventListener('click', () => closePalette());
 const history = createHistory({ pane, ctx, onOpen: closePalette });
 const accounts = createAccounts({ pane, ctx, modal, toast: showToast });
 const party = createParty({ pane, ctx, modal, onChange: () => render() });
+const friends = createFriends({ pane, modal, toast: showToast });
 const draw = createDraw({ pane });
 const magnetFx = createMagnetFx({ pane, ctx });
 $('.hold-arrows').append(icon('next'));
@@ -1076,7 +1091,9 @@ pane.on('history', ({ provider }) => {
 });
 pane.on('flash', (f) => flash(f.icon, f.text));
 pane.on('toast', showToast);
-pane.on('ui', ({ action, invite }) => {
+pane.on('friends', (view) => friends.set(view));
+pane.on('ui', ({ action, invite, code }) => {
+  if (action === 'friends') return void friends.open(code);
   if (action === 'palette') openPalette();
   else if (action === 'history') openPalette({ focusInput: false });
   else if (action === 'accounts') accounts.open();
@@ -1102,6 +1119,7 @@ async function boot() {
     magnetFx.seams(init.seams);
     party.set(init.party);
     if (init.pendingInvite) party.openBox('join', init.pendingInvite);
+    if (init.pendingFriend) friends.open(init.pendingFriend);
     setState(init.state);
     history.setTab(init.historyTab, { remember: false });
   }

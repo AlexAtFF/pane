@@ -89,7 +89,30 @@ module.exports = async ({ app, manager }) => {
     const wins = [...manager.windows].filter((w) => !w.destroyed);
     const c = wins.find((w) => w !== a && w !== b);
     if (c) c.audio.muted = true;
-    log('guest added a window', { guest: g5, hostWindows: wins.length, hostThird: c ? { ...brief(c), isPanel: !!(c.party && c.party.parent === a.party), layout: a.party.layoutOf(c) } : null, panels: a.party.view().panels });
+    log('guest added a window', { guest: g5, hostWindows: wins.length, hostRects: c ? { first: drag.pixelRect(a.win), third: drag.pixelRect(c.win), panelPx: Math.round(a.shownPx * a.party.scaleOf(a)) } : null, hostThird: c ? { ...brief(c), isPanel: !!(c.party && c.party.parent === a.party), layout: a.party.layoutOf(c) } : null, panels: a.party.view().panels });
+
+    // ---- resizing the group: the window under the first stays as wide as its picture + party panel ----
+    if (c) {
+      const magnets = require('../src/main/magnets');
+      const mouse = { x: 3000, y: 3000 };
+      magnets.test.cursor = () => ({ ...mouse });
+      const sizes = {};
+      for (const [name, dx] of [['smaller', -420], ['bigger', 260]]) {
+        mouse.x = 3000;
+        for (let i = 1; i <= 8; i++) {
+          mouse.x = 3000 + Math.round((dx * i) / 8);
+          magnets.onWillResize(c, { preventDefault() {} }, 'bottom-left');
+          await sleep(20);
+        }
+        magnets.onResized(c);
+        await sleep(1700);
+        const ra = drag.pixelRect(a.win);
+        const rc = drag.pixelRect(c.win);
+        sizes[name] = { first: [ra.width, ra.height], third: [rc.width, rc.height], sameWidth: Math.abs(ra.width - rc.width) <= 2, flush: Math.abs(ra.y + ra.height - rc.y) <= 1 && Math.abs(ra.x - rc.x) <= 1, thirdShape: +(rc.width / rc.height).toFixed(3) };
+      }
+      magnets.test.cursor = null;
+      log('group resized', sizes);
+    }
 
     // ---- the guest closes its second panel: it goes for everyone (the host's own window stays open, out of the party) ----
     const g6a = await ask({ op: 'close', index: 1 });

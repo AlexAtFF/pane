@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Hidden page that holds the friends list's network connections (WebRTC only exists in a
+     page). It opens connections and passes messages to and from src/main/friends.js, which
+     does all the deciding. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; connect-src https://0.peerjs.com wss://0.peerjs.com"
+    />
+    <title>Pane friends</title>
+  </head>
+  <body>
+    <script src="../../node_modules/peerjs/dist/peerjs.min.js"></script>
+    <script src="friends-net.js"></script>
+  </body>
+</html>

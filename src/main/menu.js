@@ -17,6 +17,7 @@ function show(pw, manager) {
   const update = require('./updater').view();
   const root = pw.party ? pw.party.root : null; // the party of the party's first window
   const joinable = pw.party ? null : manager.openParty(); // a party in another window this one could be added to
+  const online = require('./friends').view().friends.filter((f) => f.online);
 
   const template = [
     { label: 'Back to start', enabled: !!pw.source, ...hint('Backspace'), click: () => pw.unload() },
@@ -36,6 +37,12 @@ function show(pw, manager) {
     { type: 'separator' },
     { label: 'Start watch party…', visible: !pw.party, click: () => pw.toOverlay('ui', { action: 'party-start' }) },
     { label: 'Join watch party…', visible: !pw.party, click: () => pw.toOverlay('ui', { action: 'party-join' }) },
+    { label: 'Friends…', click: () => pw.toOverlay('ui', { action: 'friends' }) },
+    {
+      label: pw.party ? 'Invite a friend' : 'Invite a friend to a watch party',
+      visible: online.length > 0,
+      submenu: online.slice(0, 30).map((f) => ({ label: f.name, click: () => manager.inviteFriend(pw, f.id) })),
+    },
     { label: 'Copy party invite', visible: !!pw.party, click: () => require('./commands').commands['party:copy'](pw) },
     { label: 'Add this window to the watch party', visible: !!joinable, click: () => manager.addToParty(pw) },
     { label: 'Party panel (chat, drawing)', type: 'checkbox', checked: root ? root.pw.sideOpen : false, visible: !!pw.party, click: () => pw.toggleSide() },

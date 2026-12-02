@@ -28,6 +28,7 @@ const adblock = require('./adblock');
 const priority = require('./priority');
 const magnets = require('./magnets');
 const updater = require('./updater');
+const friends = require('./friends');
 const party = require('./party');
 const history = require('./history');
 const providers = require('./providers');
@@ -149,6 +150,52 @@ const manager = {
       pw.pendingInvite = invite;
       pw.toOverlay('ui', { action: 'party-join', invite });
     }
+  },
+
+  // ---- friends (friends.js) -----------------------------------------------------------
+
+  /** Invite a friend to the watch party this window is in; with no party yet, one is started here first. */
+  inviteFriend(pw, id) {
+    const who = (friends.view().friends.find((f) => f.id === id) || {}).name || 'Your friend';
+    const send = (root) => {
+      const ok = friends.invite(id, root.invite());
+      if (!pw.destroyed) pw.toOverlay('toast', { kind: ok ? 'info' : 'error', text: ok ? `Invited ${who}` : `${who} isn't online` });
+    };
+    const ready = () => {
+      const root = pw.party && !pw.party.closed ? pw.party.root : this.openParty();
+      return root && root.connected ? root : null;
+    };
+    if (ready()) return send(ready());
+    if (!pw.party) this.startParty(pw, party.savedName());
+    const until = Date.now() + 20000;
+    const wait = setInterval(() => {
+      if (pw.destroyed || !pw.party || Date.now() > until) return clearInterval(wait);
+      if (!ready()) return undefined;
+      clearInterval(wait);
+      return send(ready());
+    }, 250);
+    return undefined;
+  },
+
+  /** Join the party a friend invited us to: in an idle window if there is one, else a new one. */
+  joinFriendInvite(pw, invite) {
+    const idle = [pw, this.activeWindow(), ...this.windows].find((w) => w && !w.destroyed && !w.source && !w.party);
+    const target = idle || this.create(null, { near: pw });
+    this.joinParty(target, invite, party.savedName());
+    if (!process.env.PANE_PROBE) {
+      if (target.win.isMinimized()) target.win.restore();
+      target.win.focus();
+    }
+    return target;
+  },
+
+  /** A pane://friend/ link: the Friends box, with that code ready to add. */
+  openFriendCode(code) {
+    const pw = this.activeWindow() || this.create(null);
+    pw.pendingFriend = code;
+    pw.toOverlay('ui', { action: 'friends', code });
+    if (pw.win.isMinimized()) pw.win.restore();
+    pw.win.focus();
   },
 
   /** A pinned window gets the PC's attention ahead of whatever it is sitting on (priority.js). */
@@ -435,6 +482,8 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   // Launching Pane again (optionally with a link) opens another window in the running app.
   app.on('second-instance', (_event, argv) => {
+    const friendCode = argv.slice(1).find((a) => typeof a === 'string' && /^pane:\/\/friend\//i.test(a) && friends.parseCode(a));
+    if (friendCode) return void manager.openFriendCode(friendCode);
     const invite = argv.slice(1).find((a) => typeof a === 'string' && party.parseInvite(a) && /^pane:\/\/party\//i.test(a));
     if (invite) {
       const idle = [manager.activeWindow(), ...manager.windows].find((w) => w && !w.destroyed && !w.source && !w.party);
@@ -468,7 +517,7 @@ if (!app.requestSingleInstanceLock()) {
     nativeTheme.themeSource = 'dark';
     Menu.setApplicationMenu(null);
     // Before any file is rewritten by this version, keep a copy of the previous version's.
-    store.snapshotOnUpgrade(['settings.json', 'history.json', STATE_FILE]);
+    store.snapshotOnUpgrade(['settings.json', 'history.json', STATE_FILE, friends.FILE]);
     const cfg = config.load();
     // Tell Windows that pane:// links belong to this app (per user; only the installed copy claims them).
     if (app.isPackaged) app.setAsDefaultProtocolClient(LINK_SCHEME);
@@ -478,12 +527,15 @@ if (!app.requestSingleInstanceLock()) {
     history.onChange((provider) => manager.broadcast('history', { provider }));
     wireIpc();
     magnets.init(manager);
+    friends.init(manager);
     await manager.refreshAccounts();
     applyConfig(cfg);
     config.onChange(applyConfig);
     const links = linksFromArgs(process.argv.slice(1));
     manager.create(links[0] || null);
     for (const link of links.slice(1)) manager.create(link);
+    const friendCode = process.argv.slice(1).find((a) => typeof a === 'string' && /^pane:\/\/friend\//i.test(a) && friends.parseCode(a));
+    if (friendCode) manager.activeWindow().pendingFriend = friendCode; // the overlay opens the box when it has loaded
     if (cfg.checkForUpdates !== false) updater.start((view) => manager.broadcast('update', view));
 
     // Development hook: PANE_PROBE=<script> runs a script with access to the app (see probe/).
@@ -499,6 +551,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => {
     hotkeys.unregisterAll();
+    friends.stop();
     clip.stop();
     history.flush();
   });

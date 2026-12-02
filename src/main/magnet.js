@@ -288,15 +288,25 @@ function groupScaler(members, edge, k = 1) {
       const a0 = byId.get(step.from).rect;
       const b0 = byId.get(step.to).rect;
       const a = out.get(step.from);
-      const b = size(byId.get(step.to));
+      const mb = byId.get(step.to);
+      const b = size(mb);
       if (step.side === 'right' || step.side === 'left') {
-        if (near(a0.height, b0.height)) b.height = a.height; // the same height before: exactly the same height after
+        if (near(a0.height, b0.height)) {
+          // the same height before: exactly the same height after. Next to a window with a party
+          // panel (a fixed width that doesn't scale) that is not what its own scaled size gives,
+          // so its picture is sized to that height.
+          if (Math.abs(b.height - a.height) > 2) b.width = Math.round((a.height - mb.fixedH) * mb.ratio) + mb.fixedW;
+          b.height = a.height;
+        }
         b.x = step.side === 'right' ? a.x + a.width : a.x - b.width;
         if (near(a0.y, b0.y)) b.y = a.y;
         else if (near(bottom(a0), bottom(b0))) b.y = a.y + a.height - b.height;
         else b.y = a.y + Math.round((b0.y - a0.y) * s);
       } else {
-        if (near(a0.width, b0.width)) b.width = a.width;
+        if (near(a0.width, b0.width)) {
+          if (Math.abs(b.width - a.width) > 2) b.height = Math.round((a.width - mb.fixedW) / mb.ratio) + mb.fixedH;
+          b.width = a.width;
+        }
         b.y = step.side === 'below' ? a.y + a.height : a.y - b.height;
         if (near(a0.x, b0.x)) b.x = a.x;
         else if (near(right(a0), right(b0))) b.x = a.x + a.width - b.width;

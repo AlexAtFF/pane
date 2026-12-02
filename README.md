@@ -15,6 +15,7 @@ Each window is frameless and locked to the video's shape, so there are no black 
 - A video queue per window: Shift+Enter in the link box, the right-click menu or the browser extension adds to it, and the next video starts when one ends.
 - Watch parties: send a friend an invite and both Panes play the same video in step (play/pause, seeking, speed, the video and the queue are shared). A party panel slides out beside the video with who's here, chat, every emoji, and drawing tools (pen, highlighter, eraser, sizes, lines that fade by themselves) for marking up the video so everyone sees it.
 - Multi-panel watch parties: add more Pane windows to a party (right-click > Add this window to the watch party) and everyone gets the same set of windows, laid out the same way, each one in step by itself. Watch several streams together.
+- Friends list: swap friend codes once (right-click > Friends…), then invite each other to a watch party with one click instead of sending links.
 - Window magnets: Pane windows pull together and stick like magnets (with a snap), and take each other's size. Stuck windows are a group: drag any of them and they all move, resize any one and they all resize like one big window. To pull one off, drag the grip on the seam (it takes a good pull). Resizing stops at the edge of the screen.
 - Pin a window on top of a full-screen game; while pinned, Pane gets CPU and graphics priority so the video stays smooth.
 - Picks the highest available quality by default.

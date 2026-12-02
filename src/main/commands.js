@@ -13,6 +13,7 @@ const history = require('./history');
 const providers = require('./providers');
 const menu = require('./menu');
 const party = require('./party');
+const friends = require('./friends');
 const magnets = require('./magnets');
 
 /** The slice of settings.json (plus app facts) the overlay needs. */
@@ -91,6 +92,21 @@ const commands = {
     const last = pw.party && pw.party.root.lastDrawn;
     (last && !last.destroyed && last.party ? last : pw).toOverlay('draw-undo');
   },
+  // Friends (src/main/friends.js; the box is src/overlay/friends.js).
+  'friends:answer': (_pw, { id, yes }) => friends.answer(String(id || ''), !!yes),
+  'friends:remove': (_pw, { id }) => friends.remove(String(id || '')),
+  'friends:invite': (pw, { id }, manager) => manager.inviteFriend(pw, String(id || '')),
+  'friends:copy': () => require('electron').clipboard.writeText(friends.enable().code),
+  'friends:name': (_pw, { name }, manager) => {
+    manager.rememberPartyName(String(name || ''));
+    manager.broadcast('friends', friends.view());
+  },
+  // Join / Not now on a friend's invite: only an invite that really arrived from a friend counts.
+  'friends:join': (pw, { invite }, manager) => {
+    const link = friends.takeInvite(invite, true);
+    if (link) manager.joinFriendInvite(pw, link);
+  },
+  'friends:decline': (_pw, { invite }) => void friends.takeInvite(invite, false),
   'party:copy': (pw) => {
     if (!pw.party) return;
     require('electron').clipboard.writeText(pw.party.invite());
@@ -145,6 +161,7 @@ const queries = {
     queue: pw.queueState(),
     party: pw.party ? pw.party.view() : { active: false },
     pendingInvite: pw.pendingInvite || null,
+    pendingFriend: pw.pendingFriend || null,
     update: require('./updater').view(),
     drawTool: pw.drawTool,
     partyPrefs: pw.partyPrefs,
@@ -164,6 +181,12 @@ const queries = {
     } catch {}
     return { name: party.savedName(), invite: party.parseInvite(text) && /^pane:\/\/party\//i.test(text) ? text : null };
   },
+  // Opening the Friends box is what switches friends on (friends.js enable()).
+  'friends:open': (pw) => {
+    pw.pendingFriend = null;
+    return friends.enable();
+  },
+  'friends:add': (_pw, { code }) => friends.add(String(code || '')),
   'side:init': (pw) => ({ seams: magnets.seamsFor(pw, true), party: pw.party ? pw.party.view() : { active: false }, drawTool: pw.drawTool, prefs: pw.partyPrefs, config: publicConfig() }),
   history: (_pw, { provider }) => (providers.get(provider) ? history.list(provider) : []),
   // Sign-in brought over from the user's browser (see accounts.js importCookies).

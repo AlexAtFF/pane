@@ -543,7 +543,15 @@ class Party {
     if (made && !pw.destroyed) pw.win.close();
   }
 
-  /** Host: where a panel's window sits, in widths of the first window's picture from its top-left corner. */
+  /**
+   * Where a panel's window sits, in widths of the first window's picture from its top-left corner.
+   * The party panel is as wide on every PC whatever the picture's size, so it can't be counted in
+   * picture-widths: a window that is as wide as the picture AND the panel here must be exactly
+   * that on a PC whose picture is another size. So each side edge is also sent as { l, r } =
+   * picture-widths with the panel left out, and { sl, sr } = how far across the panel it is
+   * (0 = not past the picture, 1 = past the whole panel), and `a` = the window's own shape
+   * (width / height), from which the receiver gets the height. x / w are what 0.6.14 reads.
+   */
   layoutOf(pw) {
     try {
       const drag = require('./native-drag');
@@ -558,7 +566,10 @@ class Party {
       if (side && dx >= vw + side - 2) dx -= side;
       const own = Math.round(pw.shownPx * scale(pw));
       const r5 = (v) => Math.round(v * 100000) / 100000;
-      return { x: r5(dx / vw), y: r5((R.y - P.y) / vw), w: r5((R.width - own) / vw), h: r5(R.height / vw) };
+      const edge = (c) => (c <= vw + 2 || !side ? [c / vw, 0] : c >= vw + side - 2 ? [(c - side) / vw, 1] : [1, (c - vw) / side]);
+      const [l, sl] = edge(R.x - P.x);
+      const [r, sr] = edge(R.x - P.x + R.width - own);
+      return { x: r5(dx / vw), y: r5((R.y - P.y) / vw), w: r5((R.width - own) / vw), h: r5(R.height / vw), l: r5(l), r: r5(r), sl: r5(sl), sr: r5(sr), a: r5((R.width - own) / Math.max(1, R.height)) };
     } catch {
       return {};
     }
@@ -729,10 +740,19 @@ class Party {
       const side = Math.round(this.pw.shownPx * this.scaleOf(this.pw));
       const vw = Math.max(1, P.width - side);
       const shift = side && rect.x * vw >= vw - 2 ? side : 0; // right of the first window: past its party panel
-      const left = P.x + Math.round(rect.x * vw) + shift;
-      const right = P.x + Math.round((rect.x + rect.w) * vw) + shift;
-      const top = P.y + Math.round(rect.y * vw);
+      let left = P.x + Math.round(rect.x * vw) + shift;
+      let right = P.x + Math.round((rect.x + rect.w) * vw) + shift;
+      let top = P.y + Math.round(rect.y * vw);
       let bottom = P.y + Math.round((rect.y + rect.h) * vw);
+      if (rect.e) {
+        // the side edges with the party panel counted as what it is here, and the height from the window's shape
+        left = P.x + Math.round(rect.e.l * vw + rect.e.sl * side);
+        right = P.x + Math.round(rect.e.r * vw + rect.e.sr * side);
+        const height = Math.round((right - left) / rect.e.a);
+        if (Math.abs(top - (P.y + P.height)) <= 3) top = P.y + P.height; // right under the first window
+        else if (Math.abs(bottom - P.y) <= 3) top = P.y - height; // right above it
+        bottom = top + height;
+      }
       if (top === P.y && Math.abs(bottom - top - P.height) <= 3) bottom = top + P.height; // the same row: exactly as tall
       const to = { x: left, y: top, width: Math.max(120, right - left), height: Math.max(80, bottom - top) };
       if (!this.onScreen(to)) return false;
@@ -919,7 +939,12 @@ class Party {
     if (selfStuck && !this.selfStuckSince) this.selfStuckSince = t;
     if (!selfStuck) this.selfStuckSince = 0;
     const waiting = [];
-    if (this.wantPlaying) {
+    // A live stream that can't be rewound (live Twitch) is never held back for anyone: there is
+    // no position to keep in step, and pausing it throws the stream away, so resuming loads it
+    // again, which counts as buffering, which paused it again: a stall every few seconds.
+    const st = this.pw.state || {};
+    const cantHold = !!st.isLive && !(st.seekEnd > st.seekStart);
+    if (this.wantPlaying && !cantHold) {
       const consider = (name, since) => {
         if (since && t - since > STUCK_AFTER_MS && t - since < WAIT_LIMIT_MS) waiting.push(name);
       };
@@ -1385,7 +1410,12 @@ class Party {
 function cleanRect(it) {
   if (!it || typeof it !== 'object') return null;
   const [x, y, w, h] = [num(it.x), num(it.y), num(it.w), num(it.h)];
-  return x !== null && y !== null && w !== null && h !== null && Math.abs(x) <= 20 && Math.abs(y) <= 20 && w >= 0.05 && w <= 10 && h >= 0.03 && h <= 10 ? { x, y, w, h } : null;
+  if (!(x !== null && y !== null && w !== null && h !== null && Math.abs(x) <= 20 && Math.abs(y) <= 20 && w >= 0.05 && w <= 10 && h >= 0.03 && h <= 10)) return null;
+  const out = { x, y, w, h };
+  // 0.6.15: the side edges with the party panel counted apart (layoutOf)
+  const [l, r, sl, sr, a] = [num(it.l), num(it.r), num(it.sl), num(it.sr), num(it.a)];
+  if (l !== null && r !== null && sl !== null && sr !== null && a !== null && Math.abs(l) <= 20 && Math.abs(r) <= 30 && sl >= 0 && sl <= 1 && sr >= 0 && sr <= 1 && a >= 0.2 && a <= 6 && r + sr > l + sl) out.e = { l, r, sl, sr, a };
+  return out;
 }
 
 /** Keep the name colour in settings, so it is the same next time. */
