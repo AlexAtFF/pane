@@ -28,6 +28,22 @@
 // current video (sent to people who join later; not the fading ones) and forgets it when the
 // video changes.
 //
+// SEVERAL WINDOWS IN ONE PARTY ("panels"). A party starts in one window (the first panel: it
+// owns the connection, the member list, the chat and the party panel). More windows can be
+// added (right-click > Add this window to the watch party): each is a Party object too, with
+// `parent` set, and shares everything a single window shares (its own video, play/pause,
+// position, speed, queue, drawings, pointers, who it waits for), but talks through the first
+// window's connection: its messages travel wrapped as { type: 'sub', ch: <panel id>, m }.
+//   - The host sends the list of panels ('panels': id + where the window sits relative to the
+//     first window's picture). A guest's Pane opens a window per panel, puts it in the same
+//     place relative to its own first window (once, when the panel appears), and says 'here' on
+//     that channel; the host answers with that panel's queue, drawings and state.
+//   - A guest asks for one of its own windows to become a panel with 'panel-req' (the host
+//     opens a window for it; the asker's window is adopted instead of a new one being opened).
+//   - A guest who closes a panel's window says 'gone' and is no longer waited for there; a panel
+//     the host takes out closes the windows it opened on the guests' side.
+// Older Panes ignore 'sub' and 'panels': they simply see the first window only.
+//
 // Everything that arrives from another PC is untrusted: validate() checks every message,
 // links only ever go through providers.parse, and text is length-capped (the overlay shows
 // it with textContent).
@@ -59,6 +75,8 @@ const DRAW_MAX_POINTS = 40000; // x/y pairs kept, all strokes together
 const DRAW_SEG_POINTS = 64; // x/y pairs in one 'seg'
 const DRAW_COLORS = ['#ff4d4d', '#ffd43b', '#3fcf8e', '#4dabf7', '#ffffff', '#c77dff', '#ff8fd1', '#111111'];
 const DRAW_STROKE_POINTS = 3000; // x/y pairs in one stroke
+const MAX_PANELS = 8; // windows in one party, the first included
+const QUIET = !!process.env.PANE_PROBE && !process.env.PANE_PROBE_SHOW; // probe windows sit off-screen
 
 const parties = new Set();
 let ipcWired = false;
@@ -145,9 +163,19 @@ class Party {
    * @param {object} pw     the PlayerWindow this party lives in
    * @param {{role: 'host'|'guest', name: string, hostId?: string}} opts
    */
-  constructor(pw, { role, name, hostId }) {
+  constructor(pw, { role, name, hostId, parent, ch }) {
     wireIpc();
     this.pw = pw;
+    this.parent = parent || null; // a further panel: the party of the first window (see the header)
+    this.ch = ch || null; // a further panel: its id
+    this.kids = new Map(); // first window: panel id -> Party
+    this.declined = new Set(); // guest: panels whose window the user closed
+    this.adopt = new Map(); // guest: request number -> the window that asked to become a panel
+    if (parent) {
+      role = parent.isHost ? 'host' : 'guest';
+      name = parent.name;
+      hostId = parent.hostId;
+    }
     this.isHost = role === 'host';
     this.name = clampText(name, 24) || 'Guest';
     this.hostId = this.isHost ? `pane-${crypto.randomBytes(8).toString('hex').slice(0, 10)}` : hostId;
@@ -179,6 +207,21 @@ class Party {
     this.stuckSince = 0;
     this.lastReconcile = 0;
 
+    if (parent) {
+      this.hostId = parent.hostId;
+      this.myId = parent.myId;
+      this.color = parent.color;
+      this.net = null;
+      if (this.isHost) {
+        this.connected = parent.connected;
+        this.timers.push(setInterval(() => this.heartbeat(), HEARTBEAT_MS));
+      } else {
+        this.timers.push(setInterval(() => this.reconcile(), 700));
+        this.send(this.hostId, { type: 'here' });
+      }
+      this.push();
+      return;
+    }
     parties.add(this);
     this.net = new BrowserWindow({
       show: false,
@@ -197,7 +240,19 @@ class Party {
   }
 
   send(to, msg, except) {
+    if (this.parent) return void this.parent.send(to, { type: 'sub', ch: this.ch, m: msg }, except);
     this.cmd({ op: 'send', to, msg, except });
+  }
+
+  /** The party of the first window (this one, unless this is a further panel). */
+  get root() {
+    return this.parent || this;
+  }
+
+  /** Every window of the party on this PC, the first one first. */
+  windows() {
+    const root = this.root;
+    return [root.pw, ...[...root.kids.values()].map((k) => k.pw)].filter((w) => w && !w.destroyed);
   }
 
   onNet(data) {
@@ -261,6 +316,12 @@ class Party {
 
   hostMessage(from, msg) {
     const member = this.members.get(from);
+    if (this.parent) {
+      // A further panel: the first window deals with who is here, names and chat.
+      if (msg.type === 'here') return void this.panelJoined(from);
+      if (msg.type === 'gone') return void this.dropMember(from);
+      if (['hello', 'rename', 'chat', 'react', 'ping', 'sub', 'panel-req'].includes(msg.type)) return;
+    }
     if (msg.type === 'hello') {
       if (msg.v !== PROTOCOL) return this.send(from, { type: 'bye', text: 'Your Pane and the host\'s are different versions. Update Pane and try again.' });
       if (this.members.size >= 15) return this.send(from, { type: 'bye', text: 'This watch party is full.' });
@@ -273,10 +334,19 @@ class Party {
       this.refreshMembers();
       this.send(from, { type: 'welcome', you: from, name, color, chat: this.chat.slice(-30), queue: this.queueItems(), strokes: [...this.strokes.values()] });
       this.broadcastState(true);
+      if (this.kids.size) this.send(from, { type: 'panels', list: this.panelList() });
       return;
     }
     if (!member) return;
     switch (msg.type) {
+      case 'sub': {
+        const kid = this.kids.get(String(msg.ch || ''));
+        if (kid && msg.m && typeof msg.m === 'object' && typeof msg.m.type === 'string') kid.hostMessage(from, msg.m);
+        break;
+      }
+      case 'panel-req':
+        this.panelRequested(from, msg);
+        break;
       case 'ping':
         if (num(msg.c) !== null) this.send(from, { type: 'pong', c: msg.c, h: now() });
         break;
@@ -343,6 +413,14 @@ class Party {
 
   guestMessage(msg) {
     switch (msg.type) {
+      case 'sub': {
+        const kid = this.kids.get(String(msg.ch || ''));
+        if (kid && msg.m && typeof msg.m === 'object' && typeof msg.m.type === 'string' && msg.m.type !== 'sub') kid.guestMessage(msg.m);
+        break;
+      }
+      case 'panels':
+        if (!this.parent) this.setPanels(msg.list);
+        break;
       case 'welcome':
         this.connected = true;
         this.name = clampText(msg.name, 24) || this.name;
@@ -360,7 +438,7 @@ class Party {
             .filter(Boolean);
           this.pw.toOverlay('party-draw', { op: 'all', strokes });
         }
-        this.toast('Joined the watch party');
+        if (!this.parent) this.toast('Joined the watch party');
         this.push();
         break;
       case 'state':
@@ -427,10 +505,208 @@ class Party {
         this.setQueue(msg.items);
         break;
       case 'bye':
-        this.end(clampText(msg.text, 160) || 'The watch party ended.');
+        if (!this.parent) this.end(clampText(msg.text, 160) || 'The watch party ended.');
         break;
       default:
     }
+  }
+
+  // ---- several windows in one party (see the header) -----------------------------------
+
+  /** Host, a further panel: someone's Pane has opened its window for this panel. */
+  panelJoined(from) {
+    const known = this.parent.members.get(from);
+    if (!known) return;
+    // name and colour stay the first window's (they can change); what this panel waits for is its own
+    if (!this.members.has(from)) this.members.set(from, Object.assign(Object.create(known), { stuckSince: 0, cursorAt: 0 }));
+    this.send(from, { type: 'welcome', you: from, name: known.name, color: known.color, chat: [], queue: this.queueItems(), strokes: [...this.strokes.values()] });
+    this.send(from, this.sharedState());
+  }
+
+  /** Host: where a panel's window sits, in widths of the first window's picture from its top-left corner. */
+  layoutOf(pw) {
+    try {
+      const drag = require('./native-drag');
+      const { screen } = require('electron');
+      const scale = (w) => screen.getDisplayMatching(w.win.getBounds()).scaleFactor || 1;
+      const P = drag.pixelRect(this.pw.win);
+      const R = drag.pixelRect(pw.win);
+      if (!P || !R) return {};
+      const side = Math.round(this.pw.shownPx * scale(this.pw)); // the party panel is not part of the picture
+      const vw = Math.max(1, P.width - side);
+      let dx = R.x - P.x;
+      if (side && dx >= vw + side - 2) dx -= side;
+      const own = Math.round(pw.shownPx * scale(pw));
+      const r5 = (v) => Math.round(v * 100000) / 100000;
+      return { x: r5(dx / vw), y: r5((R.y - P.y) / vw), w: r5((R.width - own) / vw), h: r5(R.height / vw) };
+    } catch {
+      return {};
+    }
+  }
+
+  panelList() {
+    return [...this.kids.values()].map((k) => ({ id: k.ch, ...this.layoutOf(k.pw), ...(k.req ? { by: k.req.peer, n: k.req.n } : null) }));
+  }
+
+  /** Host: everyone gets the list of panels. */
+  sendPanels() {
+    if (this.isHost && !this.parent && this.connected) this.send('*', { type: 'panels', list: this.panelList() });
+    this.push();
+  }
+
+  /** Host: make `pw` a further panel of this party. */
+  addPanel(pw, req) {
+    if (!this.isHost || this.parent || this.closed || !pw || pw.destroyed || pw.party) return null;
+    if (this.kids.size >= MAX_PANELS - 1) {
+      pw.toOverlay('toast', { kind: 'error', text: `A watch party can have ${MAX_PANELS} windows at most` });
+      return null;
+    }
+    let id;
+    do id = crypto.randomBytes(4).toString('hex');
+    while (this.kids.has(id));
+    const kid = new Party(pw, { parent: this, ch: id });
+    kid.req = req || null;
+    this.kids.set(id, kid);
+    pw.party = kid;
+    this.sendPanels();
+    kid.broadcastState(true);
+    if (!req) kid.toast('This window is now part of the watch party');
+    return kid;
+  }
+
+  /** Add one of this PC's other windows to the party (host: at once; guest: the host is asked). */
+  addWindow(pw) {
+    if (this.parent) return this.parent.addWindow(pw);
+    if (this.closed || !pw || pw.destroyed || pw.party) return;
+    if (this.isHost) return void this.addPanel(pw);
+    if (this.kids.size >= MAX_PANELS - 1) return void pw.toOverlay('toast', { kind: 'error', text: `A watch party can have ${MAX_PANELS} windows at most` });
+    const n = crypto.randomBytes(4).toString('hex');
+    this.adopt.set(n, pw);
+    this.send(this.hostId, { type: 'panel-req', link: pw.source ? pw.source.url : null, n });
+    pw.toOverlay('toast', { kind: 'info', text: 'Adding this window to the watch party…' });
+  }
+
+  /** Host: a guest wants one of its windows in the party: open a window for it here. */
+  panelRequested(from, msg) {
+    if (this.parent || this.kids.size >= MAX_PANELS - 1) return;
+    const t = now();
+    if (t - (this.lastPanelReq || 0) < 1500) return;
+    this.lastPanelReq = t;
+    const n = typeof msg.n === 'string' && /^[a-z0-9]{4,16}$/.test(msg.n) ? msg.n : null;
+    const source = msg.link ? providers.parse(String(msg.link)) : null;
+    if (msg.link && !source) return;
+    const wins = this.windows();
+    const pw = this.pw.manager.create(source, { near: wins[wins.length - 1] });
+    this.seatBeside(pw);
+    const member = this.members.get(from);
+    this.addPanel(pw, { peer: from, n });
+    if (member) this.noteAll(`${member.name} added a window`);
+  }
+
+  /** Host: put a window opened for a guest flush against the party's windows, where there is room. */
+  seatBeside(pw) {
+    try {
+      const drag = require('./native-drag');
+      const rects = this.windows().map((w) => drag.pixelRect(w.win)).filter(Boolean);
+      const P = drag.pixelRect(this.pw.win);
+      if (!P || !rects.length) return;
+      const right = Math.max(...rects.map((r) => r.x + r.width));
+      const bottom = Math.max(...rects.map((r) => r.y + r.height));
+      const side = P.width - Math.round(this.pw.shownPx * this.scaleOf(this.pw));
+      const size = { width: side, height: P.height };
+      const hit = (a) => rects.some((r) => Math.min(a.x + a.width, r.x + r.width) - Math.max(a.x, r.x) > 2 && Math.min(a.y + a.height, r.y + r.height) - Math.max(a.y, r.y) > 2);
+      const spots = [{ x: right, y: P.y, ...size }, { x: P.x, y: bottom, ...size }];
+      const spot = spots.find((s) => !hit(s) && this.onScreen(s));
+      if (spot) this.moveTo(pw, spot);
+    } catch {}
+  }
+
+  scaleOf(pw) {
+    const { screen } = require('electron');
+    return screen.getDisplayMatching(pw.win.getBounds()).scaleFactor || 1;
+  }
+
+  /** Is this rectangle (screen pixels) mostly on a screen? */
+  onScreen(r) {
+    if (QUIET) return true;
+    try {
+      const { screen } = require('electron');
+      const d = screen.screenToDipRect(null, { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+      const a = screen.getDisplayMatching(d).workArea;
+      const w = Math.min(d.x + d.width, a.x + a.width) - Math.max(d.x, a.x);
+      const h = Math.min(d.y + d.height, a.y + a.height) - Math.max(d.y, a.y);
+      return w > 0 && h > 0 && w * h >= d.width * d.height * 0.6;
+    } catch {
+      return false;
+    }
+  }
+
+  moveTo(pw, r) {
+    const drag = require('./native-drag');
+    const win = pw.win;
+    if (pw.destroyed || win.isFullScreen() || win.isMaximized() || win.isMinimized()) return;
+    win.setAspectRatio(0);
+    win.setMinimumSize(1, 1);
+    drag.setPixelBounds(win, r);
+    pw.applyAspectLock();
+    drag.setPixelBounds(win, r); // the shape lock may trim a pixel; the exact place wins
+    pw.layout();
+    require('./magnets').refreshSoon();
+  }
+
+  /** Guest: the host's list of panels. Open a window for each new one; drop the ones taken out. */
+  setPanels(list) {
+    if (this.isHost || this.parent || this.closed || !Array.isArray(list)) return;
+    const items = [];
+    for (const it of list.slice(0, MAX_PANELS - 1)) {
+      if (!it || typeof it.id !== 'string' || !/^[a-z0-9]{4,16}$/.test(it.id) || items.some((x) => x.id === it.id)) continue;
+      const [x, y, w, h] = [num(it.x), num(it.y), num(it.w), num(it.h)];
+      const rect = x !== null && y !== null && w !== null && h !== null && Math.abs(x) <= 20 && Math.abs(y) <= 20 && w >= 0.05 && w <= 10 && h >= 0.03 && h <= 10 ? { x, y, w, h } : null;
+      items.push({ id: it.id, rect, by: typeof it.by === 'string' ? it.by : null, n: typeof it.n === 'string' ? it.n : null });
+    }
+    for (const [id, kid] of [...this.kids]) {
+      if (items.some((x) => x.id === id)) continue;
+      const made = kid.made;
+      const pw = kid.pw;
+      kid.end(made ? null : 'This window is no longer in the watch party.');
+      if (made && !pw.destroyed) pw.win.close();
+    }
+    for (const id of [...this.declined]) if (!items.some((x) => x.id === id)) this.declined.delete(id);
+    for (const it of items) {
+      if (this.kids.has(it.id) || this.declined.has(it.id)) continue;
+      let pw = it.by && it.by === this.myId && it.n ? this.adopt.get(it.n) : null;
+      if (it.n) this.adopt.delete(it.n);
+      const made = !pw || pw.destroyed || !!pw.party;
+      if (made) pw = this.pw.manager.create(null, { near: this.windows().pop() });
+      const kid = new Party(pw, { parent: this, ch: it.id });
+      kid.made = made;
+      this.kids.set(it.id, kid);
+      pw.party = kid;
+      if (made && it.rect) this.placeSoon(kid, it.rect);
+    }
+    this.push();
+  }
+
+  /** Guest: put a panel's new window where the host's is, relative to the first window (once
+   *  the party panel has finished sliding out of it). */
+  placeSoon(kid, rect, tries = 0) {
+    if (this.closed || kid.closed || kid.pw.destroyed) return;
+    if ((this.pw.slide || !kid.pw.overlay) && tries < 40) return void setTimeout(() => this.placeSoon(kid, rect, tries + 1), 100);
+    try {
+      const drag = require('./native-drag');
+      const P = drag.pixelRect(this.pw.win);
+      if (!P) return;
+      const side = Math.round(this.pw.shownPx * this.scaleOf(this.pw));
+      const vw = Math.max(1, P.width - side);
+      const shift = side && rect.x * vw >= vw - 2 ? side : 0; // right of the first window: past its party panel
+      const left = P.x + Math.round(rect.x * vw) + shift;
+      const right = P.x + Math.round((rect.x + rect.w) * vw) + shift;
+      const top = P.y + Math.round(rect.y * vw);
+      let bottom = P.y + Math.round((rect.y + rect.h) * vw);
+      if (top === P.y && Math.abs(bottom - top - P.height) <= 3) bottom = top + P.height; // the same row: exactly as tall
+      const to = { x: left, y: top, width: Math.max(120, right - left), height: Math.max(80, bottom - top) };
+      if (this.onScreen(to)) this.moveTo(kid.pw, to);
+    } catch {}
   }
 
   // ---- what the local user does --------------------------------------------------------
@@ -660,6 +936,7 @@ class Party {
 
   refreshMembers() {
     if (!this.isHost) return;
+    if (this.parent) return void this.push(); // the list is the first window's
     const t = now();
     this.memberList = [
       { id: this.myId, name: this.name, host: true, stuck: false, color: this.color },
@@ -670,6 +947,7 @@ class Party {
   }
 
   dropMember(id) {
+    for (const k of this.kids.values()) k.dropMember(id);
     if (!this.members.delete(id)) return;
     this.refreshMembers();
     this.evaluateWaiting();
@@ -728,7 +1006,7 @@ class Party {
     // Same position
     const seekable = !s.isLive || s.seekEnd > s.seekStart;
     if (!seekable) return;
-    const hostNow = t + this.offset;
+    const hostNow = t + this.root.offset; // the clock difference is measured by the first window
     const expected = r.t + (playing ? ((hostNow - r.h) / 1000) * r.rate : 0);
     const mine = (num(s.time) || 0) + (!s.paused && pw.stateAt ? ((t - pw.stateAt) / 1000) * (s.rate || 1) : 0);
     const gap = mine - expected; // > 0: ahead of the host
@@ -784,6 +1062,7 @@ class Party {
   /** Change the name the others see (double-click it in the party panel). */
   /** Change the name and/or colour the others see (double-click your name in the party panel). */
   rename(name, color) {
+    if (this.parent) return void this.parent.rename(name, color);
     const clean = clampText(name, 24) || this.name;
     const col = cleanColor(color) || this.color;
     if (clean === this.name && col === this.color) return;
@@ -836,6 +1115,7 @@ class Party {
   // ---- chat and reactions --------------------------------------------------------------
 
   say(text) {
+    if (this.parent) return void this.parent.say(text);
     const clean = clampChat(text);
     if (!clean) return;
     if (this.isHost) this.postChat(this.name, clean);
@@ -843,6 +1123,7 @@ class Party {
   }
 
   react(emoji) {
+    if (this.parent) return void this.parent.react(emoji);
     if (!isEmoji(emoji)) return;
     rememberEmoji(emoji);
     this.push(); // the panel's quick row follows what you use most
@@ -983,7 +1264,9 @@ class Party {
       host: this.isHost,
       invite: this.invite(),
       name: this.name,
-      members: this.memberList.map((m) => ({ id: m.id, name: m.name, color: m.color || NAME_COLORS[0], host: m.host, me: m.id ? m.id === this.myId : m.name === this.name, stuck: m.stuck })),
+      panel: !!this.parent, // a further window of the party (the party panel is the first window's)
+      panels: this.root.kids.size + 1,
+      members: this.root.memberList.map((m) => ({ id: m.id, name: m.name, color: m.color || NAME_COLORS[0], host: m.host, me: m.id ? m.id === this.myId : m.name === this.name, stuck: m.stuck })),
       color: this.color,
       colors: NAME_COLORS,
       waitingFor: waiting.filter((n) => n !== this.name),
@@ -996,6 +1279,14 @@ class Party {
   }
 
   push() {
+    for (const k of this.kids.values()) {
+      // what a further panel shares with the first window
+      k.name = this.name;
+      k.color = this.color;
+      k.myId = this.myId;
+      if (k.isHost) k.connected = this.connected;
+      k.push();
+    }
     this.pw.toOverlay('party', this.view());
   }
 
@@ -1004,6 +1295,18 @@ class Party {
   /** Leave (guest) or end the party for everyone (host). */
   leave() {
     if (this.closed) return;
+    if (this.parent) {
+      // A further panel: only this window leaves. The host's takes the panel out for everyone.
+      const root = this.parent;
+      if (!this.isHost) {
+        root.declined.add(this.ch);
+        this.send(this.hostId, { type: 'gone' });
+      }
+      this.end('This window is no longer in the watch party.');
+      if (this.isHost) root.sendPanels();
+      else root.push();
+      return;
+    }
     if (process.env.PANE_PROBE) console.log('[party] leave', new Error().stack.split(String.fromCharCode(10)).slice(2, 6).join(' | '));
     if (this.isHost) this.send('*', { type: 'bye', text: `${this.name} ended the watch party.` });
     setTimeout(() => this.end(this.isHost ? 'Watch party ended.' : 'You left the watch party.'), 150);
@@ -1016,12 +1319,16 @@ class Party {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     if (this.nudging) this.stopNudge(this.remote ? this.remote.rate : 1);
-    this.cmd({ op: 'close' });
-    setTimeout(() => {
-      try {
-        if (this.net && !this.net.isDestroyed()) this.net.destroy();
-      } catch {}
-    }, 500);
+    for (const k of [...this.kids.values()]) k.end(text ? 'The watch party ended.' : null);
+    if (this.parent) this.parent.kids.delete(this.ch);
+    else {
+      this.cmd({ op: 'close' });
+      setTimeout(() => {
+        try {
+          if (this.net && !this.net.isDestroyed()) this.net.destroy();
+        } catch {}
+      }, 500);
+    }
     parties.delete(this);
     if (this.pw.party === this) this.pw.party = null;
     if (!this.pw.destroyed) {

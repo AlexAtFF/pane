@@ -15,6 +15,8 @@ function show(pw, manager) {
   const copied = clip.readLink();
   const hint = (accelerator) => ({ accelerator, registerAccelerator: false });
   const update = require('./updater').view();
+  const root = pw.party ? pw.party.root : null; // the party of the party's first window
+  const joinable = pw.party ? null : manager.openParty(); // a party in another window this one could be added to
 
   const template = [
     { label: 'Back to start', enabled: !!pw.source, ...hint('Backspace'), click: () => pw.unload() },
@@ -35,8 +37,10 @@ function show(pw, manager) {
     { label: 'Start watch party…', visible: !pw.party, click: () => pw.toOverlay('ui', { action: 'party-start' }) },
     { label: 'Join watch party…', visible: !pw.party, click: () => pw.toOverlay('ui', { action: 'party-join' }) },
     { label: 'Copy party invite', visible: !!pw.party, click: () => require('./commands').commands['party:copy'](pw) },
-    { label: 'Party panel (chat, drawing)', type: 'checkbox', checked: pw.sideOpen, visible: !!pw.party, click: () => pw.toggleSide() },
-    { label: pw.party && pw.party.isHost ? 'End watch party' : 'Leave watch party', visible: !!pw.party, click: () => pw.party && pw.party.leave() },
+    { label: 'Add this window to the watch party', visible: !!joinable, click: () => manager.addToParty(pw) },
+    { label: 'Party panel (chat, drawing)', type: 'checkbox', checked: root ? root.pw.sideOpen : false, visible: !!pw.party, click: () => pw.toggleSide() },
+    { label: 'Take this window out of the party', visible: !!(pw.party && pw.party.parent), click: () => pw.party && pw.party.leave() },
+    { label: pw.party && pw.party.isHost ? 'End watch party' : 'Leave watch party', visible: !!pw.party, click: () => pw.party && pw.party.root.leave() },
     { type: 'separator' },
     { label: 'Always on top', type: 'checkbox', checked: w.pinned, ...hint('T'), click: () => pw.togglePin() },
     { label: 'Full screen', type: 'checkbox', checked: w.fullscreen, ...hint('F'), click: () => pw.toggleFullScreen() },
@@ -81,4 +85,20 @@ function show(pw, manager) {
   Menu.buildFromTemplate(template).popup({ window: pw.win });
 }
 
-module.exports = { show };
+/** The items of the X button's own right-click menu. */
+function closeTemplate(pw, manager) {
+  const all = () => [...manager.windows].filter((o) => !o.destroyed);
+  const count = all().length;
+  return [
+    { label: 'Close window', click: () => pw.win.close() },
+    { label: 'Close other windows', enabled: count > 1, click: () => all().forEach((o) => o !== pw && o.win.close()) },
+    { label: count > 1 ? `Close all ${count} windows` : 'Close all windows', click: () => all().forEach((o) => o.win.close()) },
+  ];
+}
+
+/** Right-click on the X. */
+function showClose(pw, manager) {
+  Menu.buildFromTemplate(closeTemplate(pw, manager)).popup({ window: pw.win });
+}
+
+module.exports = { show, showClose, closeTemplate };

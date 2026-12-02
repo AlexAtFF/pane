@@ -13,6 +13,7 @@ const history = require('./history');
 const providers = require('./providers');
 const menu = require('./menu');
 const party = require('./party');
+const magnets = require('./magnets');
 
 /** The slice of settings.json (plus app facts) the overlay needs. */
 function publicConfig() {
@@ -27,9 +28,13 @@ function publicConfig() {
     ui: cfg.ui,
     globalHotkeys,
     version: app.getVersion(),
+    magnets: { animation: Number(cfg.magnetAnimation) || 2, volume: Math.min(1, Math.max(0, Number(cfg.magnetVolume ?? 0.9))) },
     providers: providers.list.map((p) => ({ name: p.name, label: p.label, domain: p.account.domain, canSignInHere: !!p.account.signInUrl })),
   };
 }
+
+/** Every window of the party `pw` is in (just `pw` outside a party). */
+const partyWindows = (pw) => (pw.party ? pw.party.windows() : [pw]);
 
 const commands = {
   // Player commands are defined in each provider's agent.js.
@@ -54,7 +59,8 @@ const commands = {
   'party:rename': (pw, { name, color }) => pw.party && pw.party.rename(String(name || ''), color),
   'party:cursor': (pw, msg) => pw.party && pw.party.cursor(msg),
   // Per window: whose drawings / pointer to show ({ id: { drawings, cursor } }); kept until the party ends.
-  'party:prefs': (pw, prefs) => pw.setPartyPrefs(prefs),
+  'party:prefs': (pw, prefs) => partyWindows(pw).forEach((w) => w.setPartyPrefs(prefs)),
+  'party:add-window': (pw, _payload, manager) => manager.addToParty(pw),
   // An emoji put into a chat message from the picker counts towards the favourites too.
   'party:emoji-used': (pw, { emoji }) => {
     if (party.isEmoji(String(emoji || ''))) party.rememberEmoji(String(emoji));
@@ -62,13 +68,29 @@ const commands = {
   },
   // The party panel (src/overlay/side.html) and drawing on the video.
   'side:toggle': (pw, { open }) => pw.toggleSide(typeof open === 'boolean' ? open : undefined),
-  'draw:tool': (pw, tool) => pw.setDrawTool({ ...pw.drawTool, ...tool }),
+  // One drawing tool for every window of the party: pick it in the panel, draw on any of them.
+  'draw:tool': (pw, tool) => {
+    const next = { ...pw.drawTool, ...tool };
+    partyWindows(pw).forEach((w) => w.setDrawTool(next));
+  },
   draw: (pw, msg) => {
     if (!pw.party) return;
-    if (msg && msg.op === 'clear') pw.toOverlay('party-draw', { op: 'clear' }); // the panel's button: clear here too
+    if (msg && msg.op === 'clear') {
+      // the panel's button: every window of the party is cleared, here too
+      for (const w of partyWindows(pw)) {
+        w.toOverlay('party-draw', { op: 'clear' });
+        if (w.party) w.party.draw(msg);
+      }
+      return;
+    }
+    pw.party.root.lastDrawn = pw;
     pw.party.draw(msg);
   },
-  'draw:undo': (pw) => pw.toOverlay('draw-undo'),
+  // Undo takes back your last line in the window you last drew in.
+  'draw:undo': (pw) => {
+    const last = pw.party && pw.party.root.lastDrawn;
+    (last && !last.destroyed && last.party ? last : pw).toOverlay('draw-undo');
+  },
   'party:copy': (pw) => {
     if (!pw.party) return;
     require('electron').clipboard.writeText(pw.party.invite());
@@ -96,10 +118,17 @@ const commands = {
   'window:fullscreen': (pw) => pw.toggleFullScreen(),
   'window:exit-fullscreen': (pw) => pw.win.isFullScreen() && pw.win.setFullScreen(false),
   'window:pin': (pw) => pw.togglePin(),
-  'window:drag': (pw) => drag.start(pw.win),
-  'window:drag-end': (pw) => drag.stop(pw.win),
+  // Dragging by the video: the magnets between Pane windows decide how (src/main/magnets.js).
+  'window:drag': (pw) => magnets.startDrag(pw),
+  'window:drag-end': (pw) => {
+    drag.stop(pw.win);
+    magnets.pointerUp(pw);
+  },
+  // Dragging a whole group of stuck-together windows by one of its seams.
+  'group:drag': (pw) => magnets.startGroupDrag(pw),
 
   menu: (pw, _payload, manager) => menu.show(pw, manager),
+  'menu:close': (pw, _payload, manager) => menu.showClose(pw, manager),
   'copy-link': (pw, { atTime }, manager) => manager.copyLink(pw, !!atTime),
   settings: () => shell.openPath(config.path()),
   devtools: (pw) => pw.overlay.webContents.openDevTools({ mode: 'detach' }),
@@ -117,6 +146,7 @@ const queries = {
     update: require('./updater').view(),
     drawTool: pw.drawTool,
     partyPrefs: pw.partyPrefs,
+    seams: magnets.seamsFor(pw),
     accounts: { ...manager.accounts },
     historyTab: manager.historyTab,
   }),

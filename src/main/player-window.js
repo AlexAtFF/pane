@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const drag = require('./native-drag');
-const magnet = require('./magnet');
+const magnets = require('./magnets');
 const providers = require('./providers');
 const history = require('./history');
 const adblock = require('./adblock');
@@ -175,11 +175,13 @@ class PlayerWindow {
     win.on('resize', () => this.layout());
     win.on('resized', () => {
       this.sizing = null;
-      if (!this.chatW()) this.tidyShape();
+      // a group resized as one (magnets.js) is left exactly as it was laid out
+      if (!magnets.onResized(this) && !this.chatW()) this.tidyShape();
       this.manager.rememberSize(this.videoSize());
     });
     win.on('focus', () => {
       this.manager.setActive(this);
+      magnets.onFocus(this); // the windows stuck to this one come to the front with it
       this.overlay.webContents.focus();
       this.sendWinState();
     });
@@ -194,6 +196,7 @@ class PlayerWindow {
         this.manager.refreshPriority();
       });
     }
+    for (const event of ['maximize', 'unmaximize', 'restore', 'minimize', 'show', 'hide', 'enter-full-screen', 'leave-full-screen', 'move', 'resize']) win.on(event, () => magnets.refreshSoon());
     win.on('enter-full-screen', () => {
       this.layout();
       this.sendWinState();
@@ -210,8 +213,10 @@ class PlayerWindow {
     // which the native aspect lock can't do.
     win.on('will-resize', (event, next, details) => {
       if (win.isFullScreen() || win.isMaximized()) return;
-      event.preventDefault();
       const edge = (details && details.edge) || 'bottom-right';
+      // Stuck to other Pane windows: the whole group resizes like one big window (magnets.js).
+      if (magnets.onWillResize(this, event, edge)) return;
+      event.preventDefault();
       const now = Date.now();
       // The shape the window had when this drag began ('resized' ends a drag).
       if (!this.sizing || this.sizing.edge !== edge || now - this.sizing.at > 1500) this.sizing = { edge, from: win.getBounds() };
@@ -230,142 +235,25 @@ class PlayerWindow {
       else if (edge.includes('right')) x = from.x;
       if (edge.includes('top')) y = from.y + from.height - height;
       else if (edge.includes('bottom')) y = from.y;
-      // Magnets: stay stuck to a neighbouring Pane, and take its size when close (magnet.js).
-      const others = this.manager.magnetRects(this);
-      const out = others.length
-        ? magnet.snapResize(
-            { x, y, width, height },
-            from,
-            edge,
-            others,
-            (h) => Math.round((h - f.h) * this.ratio) + cw + f.w,
-            (w) => Math.round((w - f.w - cw) / this.ratio) + f.h,
-          )
-        : { x, y, width, height };
-      win.setBounds(out);
+      win.setBounds({ x, y, width, height });
     });
-    // Magnets while moving: edges near another Pane window jump to touch it (magnet.js), with a
-    // click and a glow when it catches; let go and the window takes that window's size.
-    // Only the position changes during the drag, and in screen pixels: setBounds re-rounds the
-    // whole rectangle at 125% / 175% display scales, which made the size creep while snapped.
-    win.on('will-move', (event, next) => {
+    // Moving: the magnets between Pane windows (magnets.js) place a dragged window themselves.
+    win.on('will-move', (event) => {
       if (win.isFullScreen() || win.isMaximized()) return;
-      const others = this.manager.magnetWindows(this);
-      if (!others.length) return this.setSnap(null);
-      // A drag that starts while stuck to another Pane window has to pull it free, like a magnet:
-      // a little pull does nothing, more and it comes away slowly, past BREAK it lets go and
-      // follows the mouse. (A drag is a run of will-move events; 'moved' ends it.)
-      const t = Date.now();
-      if (!this.dragging || t - this.dragging.at > 400) {
-        const b = win.getBounds();
-        // touching is judged in screen pixels (what is really on screen); scaled units can be
-        // a few apart for windows that touch exactly
-        const mine = drag.pixelRect(win);
-        const stuck = others.some((o) => {
-          const theirs = mine && drag.pixelRect(o.win);
-          return theirs ? magnet.touching(mine, theirs, 2) : magnet.touching(b, o.win.getBounds(), 2);
-        });
-        this.dragging = { start: b, startPx: drag.pixelRect(win), broken: !stuck, at: t };
-      }
-      const d = this.dragging;
-      d.at = t;
-      if (!d.broken) {
-        const ox = next.x - d.start.x;
-        const oy = next.y - d.start.y;
-        const pull = Math.hypot(ox, oy);
-        if (pull < magnet.BREAK) {
-          event.preventDefault();
-          const k = pull <= magnet.HOLD ? 0 : ((pull - magnet.HOLD) / (magnet.BREAK - magnet.HOLD)) ** 2;
-          const at = { ...next, x: Math.round(d.start.x + ox * k), y: Math.round(d.start.y + oy * k) };
-          if (k === 0) {
-            if (d.startPx) drag.setPixelPosition(win, d.startPx.x, d.startPx.y);
-          } else if (!this.movePixelsTo(at, null)) win.setBounds(at);
-          return undefined;
-        }
-        d.broken = true; // pulled free: from here on it follows the mouse (and can snap elsewhere)
-      }
-      const p = magnet.snapMove(next, others.map((o) => o.win.getBounds()));
-      if (p.x === next.x && p.y === next.y) return this.setSnap(null);
-      const at = { ...next, x: p.x, y: p.y };
-      const target = others.map((o) => ({ o, side: magnet.touching(at, o.win.getBounds()) })).find((t) => t.side);
-      event.preventDefault();
-      if (!this.movePixelsTo(at, target)) win.setBounds(at);
-      this.setSnap(target || null);
+      magnets.onWillMove(this, event);
     });
-    win.on('moved', () => {
-      const d = this.dragging;
-      this.dragging = null;
-      // let go before it broke free: it springs back to where it was stuck
-      if (d && !d.broken && d.startPx) {
-        this.springBack(d.startPx);
-        return;
-      }
-      const snap = this.snap;
-      this.snap = null;
-      if (snap && !snap.o.destroyed) this.matchNeighbour(snap.o, snap.side);
-    });
+    win.on('moved', () => magnets.onMoved(this));
     win.on('closed', () => this.dispose());
   }
 
-  // ---- magnets (magnet.js) ---------------------------------------------------------------
-
-  /** Put the window at `at` (DIPs) in exact pixels, flush against the window it snapped to. */
-  movePixelsTo(at, target) {
-    const mine = drag.pixelRect(this.win);
-    if (!mine) return false;
-    const px = screen.dipToScreenRect(this.win, at);
-    let { x, y } = px;
-    const R = target ? drag.pixelRect(target.o.win) : null;
-    if (R) {
-      const r = target.o.win.getBounds();
-      const side = target.side;
-      if (side === 'right') x = R.x + R.width;
-      if (side === 'left') x = R.x - mine.width;
-      if (side === 'below') y = R.y + R.height;
-      if (side === 'above') y = R.y - mine.height;
-      if (side === 'right' || side === 'left') {
-        if (at.y === r.y) y = R.y;
-        else if (at.y + at.height === r.y + r.height) y = R.y + R.height - mine.height;
-      } else if (at.x === r.x) x = R.x;
-      else if (at.x + at.width === r.x + r.width) x = R.x + R.width - mine.width;
-    }
-    return drag.setPixelPosition(this.win, x, y);
-  }
-
-  /** Back to `to` (pixels), quickly: a window that was pulled but not pulled free. */
-  springBack(to) {
-    const from = drag.pixelRect(this.win);
-    if (!from || (from.x === to.x && from.y === to.y)) return;
-    const started = Date.now();
-    const timer = setInterval(() => {
-      if (this.destroyed) return clearInterval(timer);
-      const k = Math.min(1, (Date.now() - started) / 140);
-      const e = 1 - (1 - k) ** 3;
-      drag.setPixelPosition(this.win, Math.round(from.x + (to.x - from.x) * e), Math.round(from.y + (to.y - from.y) * e));
-      if (k >= 1) clearInterval(timer);
-      return undefined;
-    }, 12);
-  }
-
-  /** The snap target changed while dragging: a click and a flash on the seam when it catches. */
-  setSnap(target) {
-    const key = target ? `${target.o.win.id}:${target.side}` : null;
-    const was = this.snap ? `${this.snap.o.win.id}:${this.snap.side}` : null;
-    this.snap = target;
-    if (!key || key === was) return;
-    const opposite = { right: 'left', left: 'right', below: 'above', above: 'below' };
-    // the edge that touches: my left edge when I'm to the right of it, and so on
-    const mySide = { right: 'left', left: 'right', below: 'top', above: 'bottom' }[target.side];
-    this.toOverlay('magnet', { edge: mySide, sound: true });
-    target.o.toOverlay('magnet', { edge: { right: 'left', left: 'right', below: 'top', above: 'bottom' }[opposite[target.side]], sound: false });
-  }
+  // ---- magnets (magnets.js) --------------------------------------------------------------
 
   /**
    * Dropped against another Pane window: take its size (its height side by side, its width
    * stacked; the video keeps its own shape, so two 16:9 videos end up exactly the same), staying
    * flush with it. Animated, in pixels.
    */
-  matchNeighbour(o, side) {
+  matchNeighbour(o, side, done, free) {
     const win = this.win;
     const mine = drag.pixelRect(win);
     const R = drag.pixelRect(o.win);
@@ -397,6 +285,7 @@ class PlayerWindow {
     if (side === 'right' || side === 'left') y = R.y;
     else x = R.x;
     const to = { x, y, width: W, height: H };
+    if (free && !free(to)) return; // that place is taken: stay as dropped
     if (Math.abs(W - mine.width) <= 1 && Math.abs(H - mine.height) <= 1 && x === mine.x && y === mine.y) return;
     win.setAspectRatio(0);
     win.setMinimumSize(1, 1);
@@ -415,6 +304,7 @@ class PlayerWindow {
         drag.setPixelBounds(win, to);
         this.layout();
         this.manager.rememberSize(this.videoSize());
+        if (done) done();
       }
       return undefined;
     }, 12);
@@ -422,6 +312,7 @@ class PlayerWindow {
 
   dispose() {
     if (this.destroyed) return;
+    magnets.forget(this);
     if (this.party) this.party.leave();
     this.destroyed = true;
     clearTimeout(this.loadTimer);
@@ -1063,18 +954,29 @@ class PlayerWindow {
     // The picture keeps the width it has now for the whole slide (see layout()).
     const slide = { videoW: Math.max(1, win.getContentBounds().width - from.shown), panel };
     let pixels = pixelSlide;
+    // Pane windows stuck to this one on its right make room: they slide along with its edge.
+    const followers = pixelSlide ? magnets.rightOf(this) : [];
     const step = () => {
       if (this.destroyed || this.slide !== slide) return;
       const k = Math.min(1, (Date.now() - started) / SLIDE_MS);
       const e = k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2; // ease in and out
       const lerp = (a, z) => Math.round(a + (z - a) * e);
       this.shownPx = lerp(from.shown, total);
-      if (pixels) pixels = drag.setPixelSize(win, lerp(px.width, pxTo), px.height);
+      if (pixels) {
+        const w = lerp(px.width, pxTo);
+        pixels = drag.setPixelSize(win, w, px.height);
+        if (pixels && followers.length) drag.setPixelBoundsMany(followers.filter((f) => !f.pw.destroyed).map((f) => ({ win: f.pw.win, x: f.rect.x + w - px.width, y: f.rect.y })));
+      }
       if (!pixels) win.setBounds({ x: lerp(from.x, to.x), y: lerp(from.y, to.y), width: lerp(from.width, to.width), height: lerp(from.height, to.height) });
       this.layout();
       if (k >= 1) {
         clearInterval(slide.timer);
         finish();
+        if (pixels) {
+          // the shape lock may nudge the width by a pixel as it is put back; the exact size wins
+          drag.setPixelSize(win, pxTo, px.height);
+          this.layout();
+        }
       }
     };
     this.slide = slide;
@@ -1085,6 +987,8 @@ class PlayerWindow {
 
   /** The watch party panel (src/overlay/side.html): open, close or toggle. */
   toggleSide(force) {
+    // A further window of a party: the party panel belongs to the party's first window.
+    if (this.party && this.party.parent) return void (this.party.parent.pw.destroyed || this.party.parent.pw.toggleSide(force));
     const open = typeof force === 'boolean' ? force : !this.sideOpen;
     if (open && !this.party) return;
     if (open === this.sideOpen) return;

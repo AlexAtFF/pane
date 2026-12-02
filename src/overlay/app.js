@@ -10,6 +10,7 @@ import { createHistory } from './history.js';
 import { createAccounts } from './accounts.js';
 import { createParty } from './party.js';
 import { createDraw } from './draw.js';
+import { createMagnetFx } from './magnet-fx.js';
 
 const pane = window.pane;
 const body = document.body;
@@ -353,19 +354,6 @@ document.addEventListener('mousedown', (e) => {
   if (e.target.closest('button')) e.preventDefault();
 });
 
-// ---- window magnets: the sound when a window snaps onto another ------------------------
-
-// A short ceramic "snap" (sounds/magnet-snap.wav). Loaded once, played from the start each time.
-const snapSound = new Audio('sounds/magnet-snap.wav');
-snapSound.preload = 'auto';
-snapSound.volume = 0.7;
-function magnetClick() {
-  try {
-    snapSound.currentTime = 0;
-    snapSound.play().catch(() => {});
-  } catch {}
-}
-
 // ---- the video surface: click, double-click, drag, wheel --------------------------------
 
 let press = null;
@@ -513,6 +501,8 @@ surface.addEventListener(
 window.addEventListener('contextmenu', (e) => {
   if (e.target === linkInput) return;
   e.preventDefault();
+  // right-click on the X: its own short menu (close this one / the others / all of them)
+  if (e.target.closest && e.target.closest('[data-control="close"]')) return void pane.send('menu:close');
   pane.send('menu');
 });
 
@@ -1001,6 +991,7 @@ const history = createHistory({ pane, ctx, onOpen: closePalette });
 const accounts = createAccounts({ pane, ctx, modal, toast: showToast });
 const party = createParty({ pane, ctx, modal, onChange: () => render() });
 const draw = createDraw({ pane });
+const magnetFx = createMagnetFx({ pane, ctx });
 $('.hold-arrows').append(icon('next'));
 $('.hold-lock').append(icon('lock'));
 let lastNote = null;
@@ -1055,14 +1046,9 @@ pane.on('party-prefs', (p) => {
   party.setPrefs(p);
   draw.setPrefs(p);
 });
-pane.on('magnet', ({ edge, sound }) => {
-  const seam = $('#snap-seam');
-  seam.dataset.edge = edge;
-  seam.classList.remove('show');
-  void seam.offsetWidth; // restart the animation
-  seam.classList.add('show');
-  if (sound) magnetClick();
-});
+pane.on('magnet', (hit) => magnetFx.snap(hit));
+pane.on('magnet-tension', (t) => magnetFx.tension(t));
+pane.on('magnet-seams', (list) => magnetFx.seams(list));
 pane.on('draw-tool', (t) => draw.setTool(t));
 pane.on('draw-undo', () => draw.undo());
 pane.on('queue', (queue) => {
@@ -1113,6 +1099,7 @@ async function boot() {
     draw.setTool(init.drawTool);
     party.setPrefs(init.partyPrefs);
     draw.setPrefs(init.partyPrefs);
+    magnetFx.seams(init.seams);
     party.set(init.party);
     if (init.pendingInvite) party.openBox('join', init.pendingInvite);
     setState(init.state);

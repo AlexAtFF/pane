@@ -1,119 +1,346 @@
 'use strict';
-// Magnets between Pane windows. Pure geometry, used by player-window.js:
-//   - moving a window (will-move): an edge that comes within SNAP pixels of another Pane
-//     window's opposite edge jumps to touch it, and once two windows touch side by side their
-//     tops (or bottoms) line up when they are close; the same for windows stacked up and down.
-//   - resizing a window that touches another: its height (side by side) or width (stacked)
-//     snaps to the neighbour's when within SIZE_SNAP, lined up with it, so two windows become
-//     exactly the same size; and the side that touches the neighbour stays stuck to it.
-// Rectangles are { x, y, width, height } in screen DIPs (BaseWindow.getBounds()).
+// The magnets between Pane windows: the maths only (no windows, no timers; src/main/magnets.js
+// is the engine that uses it, and `node probe/magnet-math.js` checks it).
+//
+// Rectangles are { x, y, width, height } in SCREEN PIXELS (what is really on screen: at 175%
+// display scaling Electron's scaled units round differently from window to window). Distances
+// below are written in scaled units (DIPs) and multiplied by `k`, the display's pixels per DIP.
+//
+// How it is meant to feel:
+//   - CATCHING. A window dragged close to another one feels its pull before it touches: inside
+//     CATCH the gap closes faster than the mouse moves, faster the closer it gets, and inside
+//     SEAT_IN it is seated: flush, with a click. A freshly seated window is held lightly: move
+//     the mouse more than SEAT_OUT from the seat and it lets go again.
+//   - SETTLED. Once the mouse button has been let go the magnets have settled. Dragging a
+//     settled window means pulling it off (pull()): it barely moves at first, comes away more
+//     and more easily, and at RELEASE of the way to PULL it lets go and catches up with the
+//     mouse. Let go of the button before that and it springs back to its seat.
+//   - LINING UP. A seated window lines its top (or bottom) up with its neighbour's when they are
+//     within ALIGN of each other (lefts / rights for windows stacked one above the other).
+//   - ONE WINDOW PER SPOT. Windows can be dragged over each other freely; nothing pushes them
+//     apart. But a seat is only made where the window would not lie on top of another one
+//     (settle() skips those), so a drop never snaps a window into a taken spot.
+//   - GROUPS. Windows that touch are one group (group()). Their seams are the handles a whole
+//     group is dragged by (seams()), and resizing one resizes all of them like one big window
+//     (groupScaler()).
 
-const SNAP = 16;
-const SIZE_SNAP = 28;
-// Pulling a stuck window away (player-window.js will-move): within HOLD pixels of where it was
-// nothing moves; between HOLD and BREAK it comes away slowly (more the further you pull);
-// at BREAK it lets go and jumps to the mouse.
-const HOLD = 22;
-const BREAK = 90;
+const DIP = {
+  CATCH: 36, // a free window starts to be pulled in from this far
+  SEAT_IN: 12, // closer than this: seated
+  SEAT_OUT: 22, // a light (same-drag) seat lets go beyond this
+  ALIGN: 16, // seated windows line up within this
+  ALIGN_FLAT: 9, // ...and are held exactly in line within this
+  PULL: 315, // mouse travel that would pull a settled window all the way off (140, then 210, then the owner asked for 50% stiffer again)
+  MIN_OVERLAP: 24, // windows must share at least this much edge to hold on to each other
+};
+const RELEASE = 0.86; // how far along PULL a settled window lets go
+const CATCH_CURVE = 0.65; // < 1: the gap closes faster and faster as it gets smaller
 
 const right = (r) => r.x + r.width;
 const bottom = (r) => r.y + r.height;
 const overlapY = (a, b) => Math.min(bottom(a), bottom(b)) - Math.max(a.y, b.y);
 const overlapX = (a, b) => Math.min(right(a), right(b)) - Math.max(a.x, b.x);
 
-/** Where a window being moved to `b` should go instead: { x, y } (unchanged if nothing is near). */
-function snapMove(b, others) {
-  let { x, y } = b;
-  let bestX = SNAP + 1;
-  let bestY = SNAP + 1;
-  const tryX = (target, d) => {
-    if (Math.abs(d) < bestX) {
-      bestX = Math.abs(d);
-      x = target;
-    }
-  };
-  const tryY = (target, d) => {
-    if (Math.abs(d) < bestY) {
-      bestY = Math.abs(d);
-      y = target;
-    }
-  };
-  for (const r of others) {
-    // side by side (they must be level with each other, or nearly)
-    if (overlapY(b, r) > -SNAP) {
-      tryX(right(r), b.x - right(r)); // my left edge to its right edge
-      tryX(r.x - b.width, right(b) - r.x); // my right edge to its left edge
-    }
-    // stacked
-    if (overlapX(b, r) > -SNAP) {
-      tryY(bottom(r), b.y - bottom(r));
-      tryY(r.y - b.height, bottom(b) - r.y);
-    }
-  }
-  // Touching now? Line up with that window: tops/bottoms when side by side, left/right edges
-  // when stacked.
-  for (const r of others) {
-    const sideBySide = (x === right(r) || x + b.width === r.x) && overlapY({ ...b, x, y }, r) > 0;
-    const stacked = (y === bottom(r) || y + b.height === r.y) && overlapX({ ...b, x, y }, r) > 0;
-    if (sideBySide) {
-      if (Math.abs(y - r.y) <= SNAP) y = r.y;
-      else if (Math.abs(y + b.height - bottom(r)) <= SNAP) y = bottom(r) - b.height;
-    }
-    if (stacked) {
-      if (Math.abs(x - r.x) <= SNAP) x = r.x;
-      else if (Math.abs(x + b.width - right(r)) <= SNAP) x = right(r) - b.width;
-    }
-  }
-  return { x, y };
-}
-
 /**
- * Resizing: `next` is the size/place the normal resize maths chose (video shape kept), `from`
- * the window when the drag began, `edge` the edge or corner dragged. `widthFor(h)` / `heightFor(w)`
- * give the window size that keeps the video's shape. Returns the bounds to use.
+ * Is `b` touching `r`, and on which side of it? 'right' = b is to the right of r, 'left',
+ * 'below', 'above'; null if they don't touch. `slack`: pixels apart that still count;
+ * `shared`: how much edge they must share.
  */
-function snapResize(next, from, edge, others, widthFor, heightFor) {
-  let b = { ...next };
-  for (const r of others) {
-    // Was this window touching r when the drag began? Then that side stays stuck to it.
-    const leftOfR = Math.abs(right(from) - r.x) <= 2 && overlapY(from, r) > 0;
-    const rightOfR = Math.abs(from.x - right(r)) <= 2 && overlapY(from, r) > 0;
-    const aboveR = Math.abs(bottom(from) - r.y) <= 2 && overlapX(from, r) > 0;
-    const belowR = Math.abs(from.y - bottom(r)) <= 2 && overlapX(from, r) > 0;
-    if (rightOfR && !edge.includes('left')) b.x = right(r);
-    if (leftOfR && !edge.includes('right')) b.x = r.x - b.width;
-    if (belowR && !edge.includes('top')) b.y = bottom(r);
-    if (aboveR && !edge.includes('bottom')) b.y = r.y - b.height;
-
-    // Same size as the neighbour when close to it.
-    const besideNow = (Math.abs(b.x - right(r)) <= SNAP || Math.abs(right(b) - r.x) <= SNAP) && overlapY(b, r) > 0;
-    const stackedNow = (Math.abs(b.y - bottom(r)) <= SNAP || Math.abs(bottom(b) - r.y) <= SNAP) && overlapX(b, r) > 0;
-    if (besideNow && Math.abs(b.height - r.height) <= SIZE_SNAP) {
-      const width = widthFor(r.height);
-      const isRight = Math.abs(b.x - right(r)) <= SNAP;
-      b = { x: isRight ? right(r) : r.x - width, y: r.y, width, height: r.height };
-      return b;
-    }
-    if (stackedNow && Math.abs(b.width - r.width) <= SIZE_SNAP) {
-      const height = heightFor(r.width);
-      const isBelow = Math.abs(b.y - bottom(r)) <= SNAP;
-      b = { x: r.x, y: isBelow ? bottom(r) : r.y - height, width: r.width, height };
-      return b;
-    }
-  }
-  return b;
-}
-
-/**
- * Is `b` touching `r`, and on which side of it? 'right' = b is to the right of r, and so on;
- * null if they don't touch. `slack` = how many pixels apart still counts as touching.
- */
-function touching(b, r, slack = 1) {
-  if (Math.abs(b.x - right(r)) <= slack && overlapY(b, r) > 0) return 'right';
-  if (Math.abs(right(b) - r.x) <= slack && overlapY(b, r) > 0) return 'left';
-  if (Math.abs(b.y - bottom(r)) <= slack && overlapX(b, r) > 0) return 'below';
-  if (Math.abs(bottom(b) - r.y) <= slack && overlapX(b, r) > 0) return 'above';
+function touching(b, r, slack = 2, shared = 1) {
+  if (Math.abs(b.x - right(r)) <= slack && overlapY(b, r) >= shared) return 'right';
+  if (Math.abs(right(b) - r.x) <= slack && overlapY(b, r) >= shared) return 'left';
+  if (Math.abs(b.y - bottom(r)) <= slack && overlapX(b, r) >= shared) return 'below';
+  if (Math.abs(bottom(b) - r.y) <= slack && overlapX(b, r) >= shared) return 'above';
   return null;
 }
 
-module.exports = { snapMove, snapResize, touching, SNAP, SIZE_SNAP, HOLD, BREAK };
+// ---- pulling a settled window off -----------------------------------------------------------
+
+/**
+ * The mouse has moved `o` pixels from where it grabbed a settled window. How far has the window
+ * come away (d), how close to letting go is it (u, 0..1, for the tension line), and has it let go?
+ */
+function pull(o, k) {
+  const range = DIP.PULL * k;
+  const v = Math.max(0, o) / range;
+  if (v >= RELEASE) return { d: o, u: 1, released: true };
+  return { d: o * v * v, u: v / RELEASE, released: false };
+}
+
+// ---- catching ---------------------------------------------------------------------------------
+
+/**
+ * The gap the mouse asks for (g, pixels; negative = pushed into the other window) and whether
+ * this pair is seated already -> the gap the window really gets, and whether it is seated now.
+ */
+function catchGap(g, seated, k) {
+  const a = Math.abs(g);
+  if (a <= (seated ? DIP.SEAT_OUT : DIP.SEAT_IN) * k) return { gap: 0, seated: true };
+  const reach = DIP.CATCH * k;
+  if (a >= reach) return { gap: g, seated: false };
+  const v = (a - DIP.SEAT_IN * k) / (reach - DIP.SEAT_IN * k);
+  return { gap: Math.sign(g) * reach * v ** CATCH_CURVE, seated: false };
+}
+
+/** Lining up: the offset the mouse asks for -> the offset the window gets (0 = in line). */
+function detent(delta, k) {
+  const a = Math.abs(delta);
+  const flat = DIP.ALIGN_FLAT * k;
+  const reach = DIP.ALIGN * k;
+  if (a <= flat) return 0;
+  if (a >= reach) return delta;
+  return (Math.sign(delta) * (a - flat) * reach) / (reach - flat);
+}
+
+/**
+ * Where a dragged window (or a group dragged as one: several `movers`) settles among the
+ * `others` ([{ id, rect }]).
+ * `movers` are where the mouse alone would put them. `state` is kept between calls by the
+ * caller: { x, y }, each null or { id, side, mi } = seated against that window on that axis
+ * (mi: which mover). Returns the correction { dx, dy } for all movers, and `seated`: the seats
+ * made in this very step ([{ axis, id, side, mi }]: the click).
+ */
+function settle(movers, others, state, k) {
+  const seatedNow = [];
+  const minShare = (m, r, across) => Math.min(DIP.MIN_OVERLAP * k, 0.25 * Math.min(across ? m.width : m.height, across ? r.width : r.height));
+
+  const axis = (name) => {
+    const cands = [];
+    movers.forEach((m, mi) => {
+      for (const o of others) {
+        const r = o.rect;
+        if (name === 'x') {
+          if (overlapY(m, r) < minShare(m, r, false)) continue;
+          cands.push({ mi, id: o.id, side: 'right', g: m.x - right(r) }); // m to the right of r
+          cands.push({ mi, id: o.id, side: 'left', g: r.x - right(m) }); // m to the left of r
+        } else {
+          if (overlapX(m, r) < minShare(m, r, true)) continue;
+          cands.push({ mi, id: o.id, side: 'below', g: m.y - bottom(r) });
+          cands.push({ mi, id: o.id, side: 'above', g: r.y - bottom(m) });
+        }
+      }
+    });
+    // a seat that would put a mover on top of another window is no seat (deeper than the other
+    // axis's own seat could still take up)
+    const deep = DIP.SEAT_OUT * k + 1;
+    const taken = (c) => {
+      const d = c.side === 'right' || c.side === 'below' ? -c.g : c.g;
+      return movers.some((m) => {
+        const at = name === 'x' ? { x: m.x + d, y: m.y, width: m.width, height: m.height } : { x: m.x, y: m.y + d, width: m.width, height: m.height };
+        return others.some((o) => overlapX(at, o.rect) > deep && overlapY(at, o.rect) > deep);
+      });
+    };
+    for (let i = cands.length - 1; i >= 0; i--) if (Math.abs(cands[i].g) < DIP.CATCH * k && taken(cands[i])) cands.splice(i, 1);
+    const held = state[name];
+    let pick = held ? cands.find((c) => c.id === held.id && c.side === held.side && c.mi === held.mi && Math.abs(c.g) <= DIP.SEAT_OUT * k) : null;
+    const wasSeated = !!pick;
+    if (!pick) {
+      for (const c of cands) if (Math.abs(c.g) < DIP.CATCH * k && (!pick || Math.abs(c.g) < Math.abs(pick.g))) pick = c;
+    }
+    if (!pick) {
+      state[name] = null;
+      return 0;
+    }
+    const { gap, seated } = catchGap(pick.g, wasSeated, k);
+    if (seated) {
+      if (!wasSeated) seatedNow.push({ axis: name, id: pick.id, side: pick.side, mi: pick.mi });
+      state[name] = { id: pick.id, side: pick.side, mi: pick.mi };
+    } else state[name] = null;
+    // 'right' / 'below': the mover is after the other, a bigger gap = further along the axis
+    return pick.side === 'right' || pick.side === 'below' ? gap - pick.g : pick.g - gap;
+  };
+
+  let dx = axis('x');
+  let dy = axis('y');
+
+  // seated side by side and free up and down: line the tops or bottoms up (and the other way round)
+  const line = (seat, across) => {
+    const m = movers[seat.mi];
+    const o = others.find((x) => x.id === seat.id);
+    if (!m || !o) return 0;
+    const r = o.rect;
+    const first = across ? m.x + dx - r.x : m.y + dy - r.y;
+    const last = across ? right(m) + dx - right(r) : bottom(m) + dy - bottom(r);
+    const delta = Math.abs(first) <= Math.abs(last) ? first : last;
+    return detent(delta, k) - delta;
+  };
+  if (state.x && !state.y) dy += line(state.x, false);
+  else if (state.y && !state.x) dx += line(state.y, true);
+
+  return { dx, dy, seated: seatedNow };
+}
+
+// ---- groups -------------------------------------------------------------------------------------
+
+/** Pairs that hold on to each other: [{ a, b, side }] (side: where b is, seen from a). */
+function links(items, k = 1) {
+  const out = [];
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      const a = items[i];
+      const b = items[j];
+      const share = Math.min(DIP.MIN_OVERLAP * k, 0.25 * Math.min(a.rect.width, a.rect.height, b.rect.width, b.rect.height));
+      const side = touching(b.rect, a.rect, 2, share);
+      if (side) out.push({ a: a.id, b: b.id, side });
+    }
+  }
+  return out;
+}
+
+/** The ids of everything stuck together with `id` (itself included), `id` first. */
+function group(id, items, k = 1) {
+  const ls = links(items, k);
+  const seen = [id];
+  for (let i = 0; i < seen.length; i++) {
+    for (const l of ls) {
+      const other = l.a === seen[i] ? l.b : l.b === seen[i] ? l.a : null;
+      if (other !== null && !seen.includes(other)) seen.push(other);
+    }
+  }
+  return seen;
+}
+
+const OPPOSITE = { right: 'left', left: 'right', below: 'above', above: 'below' };
+/** A window that is on `side` of its neighbour touches it with this edge ('right' -> its left edge). */
+const EDGE_FACING = { right: 'left', left: 'right', below: 'top', above: 'bottom' };
+
+/**
+ * The seams of one window: [{ id, edge, from, to }]: which of its edges ('left', 'right', 'top',
+ * 'bottom') touches window `id`, along which part of that edge (fractions 0..1).
+ */
+function seams(id, items, k = 1) {
+  const me = items.find((i) => i.id === id);
+  if (!me) return [];
+  const out = [];
+  for (const l of links(items, k)) {
+    if (l.a !== id && l.b !== id) continue;
+    const otherId = l.a === id ? l.b : l.a;
+    const other = items.find((i) => i.id === otherId).rect;
+    const mySide = l.b === id ? l.side : OPPOSITE[l.side]; // where I am, seen from the other
+    const edge = EDGE_FACING[mySide];
+    const r = me.rect;
+    const along = edge === 'left' || edge === 'right';
+    const lo = along ? Math.max(r.y, other.y) - r.y : Math.max(r.x, other.x) - r.x;
+    const hi = along ? Math.min(bottom(r), bottom(other)) - r.y : Math.min(right(r), right(other)) - r.x;
+    const size = along ? r.height : r.width;
+    out.push({ id: otherId, edge, from: lo / size, to: hi / size });
+  }
+  return out;
+}
+
+/**
+ * Resizing a group like one big window. `members`: [{ id, rect, vw, fixedW, fixedH, ratio, minVw }]
+ * as they are when the resize begins (the window being resized first): rect in pixels, vw = the
+ * width of its video, fixedW / fixedH = the pixels of it that don't scale (frame, side panels).
+ * `edge`: the edge or corner being dragged ('left', 'top-right', ...).
+ * Returns { layout(s) -> Map(id -> rect), solve(target) -> s }:
+ *   layout(s): every video s times as big, every window flush against the same neighbours as
+ *     before, and the whole group placed like a single window being resized by that edge
+ *     (a corner: the group's opposite corner stays put; a side: the middle of the group's
+ *     opposite side stays put);
+ *   solve(target): the s that puts the dragged edge of the first member at `target` (pixels).
+ */
+function groupScaler(members, edge, k = 1) {
+  const byId = new Map(members.map((m) => [m.id, m]));
+  const ls = links(members, k);
+  // neighbours in the order they are placed (breadth first from the dragged window)
+  const order = [];
+  const seen = new Set([members[0].id]);
+  const queue = [members[0].id];
+  while (queue.length) {
+    const a = queue.shift();
+    for (const l of ls) {
+      const b = l.a === a ? l.b : l.b === a ? l.a : null;
+      if (b === null || seen.has(b)) continue;
+      seen.add(b);
+      queue.push(b);
+      order.push({ from: a, to: b, side: l.a === a ? l.side : OPPOSITE[l.side] }); // where `to` is, seen from `from`
+    }
+  }
+  const box = (rects) => {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const r of rects) {
+      x0 = Math.min(x0, r.x);
+      y0 = Math.min(y0, r.y);
+      x1 = Math.max(x1, right(r));
+      y1 = Math.max(y1, bottom(r));
+    }
+    return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+  };
+  const box0 = box(members.filter((m) => seen.has(m.id)).map((m) => m.rect));
+  const near = (a, b) => Math.abs(a - b) <= 2;
+
+  function layout(s) {
+    const out = new Map();
+    const size = (m) => {
+      const vw = Math.max(m.minVw, Math.round(m.vw * s));
+      return { width: vw + m.fixedW, height: Math.round(vw / m.ratio) + m.fixedH };
+    };
+    out.set(members[0].id, { x: 0, y: 0, ...size(members[0]) });
+    for (const step of order) {
+      const a0 = byId.get(step.from).rect;
+      const b0 = byId.get(step.to).rect;
+      const a = out.get(step.from);
+      const b = size(byId.get(step.to));
+      if (step.side === 'right' || step.side === 'left') {
+        if (near(a0.height, b0.height)) b.height = a.height; // the same height before: exactly the same height after
+        b.x = step.side === 'right' ? a.x + a.width : a.x - b.width;
+        if (near(a0.y, b0.y)) b.y = a.y;
+        else if (near(bottom(a0), bottom(b0))) b.y = a.y + a.height - b.height;
+        else b.y = a.y + Math.round((b0.y - a0.y) * s);
+      } else {
+        if (near(a0.width, b0.width)) b.width = a.width;
+        b.y = step.side === 'below' ? a.y + a.height : a.y - b.height;
+        if (near(a0.x, b0.x)) b.x = a.x;
+        else if (near(right(a0), right(b0))) b.x = a.x + a.width - b.width;
+        else b.x = a.x + Math.round((b0.x - a0.x) * s);
+      }
+      out.set(step.to, b);
+    }
+    // place the group as one window being resized by `edge`
+    const bx = box([...out.values()]);
+    let dx;
+    let dy;
+    if (edge.includes('left')) dx = right(box0) - right(bx);
+    else if (edge.includes('right')) dx = box0.x - bx.x;
+    else dx = Math.round(box0.x + box0.width / 2 - (bx.x + bx.width / 2));
+    if (edge.includes('top')) dy = bottom(box0) - bottom(bx);
+    else if (edge.includes('bottom')) dy = box0.y - bx.y;
+    else dy = Math.round(box0.y + box0.height / 2 - (bx.y + bx.height / 2));
+    for (const r of out.values()) {
+      r.x += dx;
+      r.y += dy;
+    }
+    return out;
+  }
+
+  /** The coordinate of the dragged edge of the first member in a layout. */
+  function edgeAt(rects) {
+    const r = rects.get(members[0].id);
+    if (edge.includes('left')) return r.x;
+    if (edge.includes('right')) return right(r);
+    return edge === 'top' ? r.y : bottom(r);
+  }
+
+  const sMin = Math.max(...members.filter((m) => seen.has(m.id)).map((m) => m.minVw / m.vw));
+  function solve(target, sMax = 12) {
+    let lo = sMin;
+    let hi = sMax;
+    const up = edgeAt(layout(hi)) > edgeAt(layout(lo)); // does the edge move this way as the group grows?
+    for (let i = 0; i < 32; i++) {
+      const mid = (lo + hi) / 2;
+      const at = edgeAt(layout(mid));
+      if (at < target === up) lo = mid;
+      else hi = mid;
+    }
+    // sizes are whole pixels, so the edge moves in steps: take the side that reaches the mouse
+    return hi;
+  }
+
+  return { layout, solve, edgeAt, start: edgeAt(layout(1)), ids: [...seen] };
+}
+
+module.exports = { DIP, RELEASE, touching, pull, catchGap, detent, settle, links, group, seams, groupScaler, OPPOSITE, EDGE_FACING };

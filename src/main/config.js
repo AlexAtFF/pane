@@ -45,7 +45,9 @@ const DEFAULTS = {
   // Watch party: the name others see (asked the first time you start or join one).
   party: { name: '' },
   blockAds: true, // skip the sites' ads (also in the right-click menu); see src/main/adblock.js
-  windowMagnets: true, // Pane windows snap together and match sizes when dragged close (src/main/magnet.js)
+  windowMagnets: true, // Pane windows stick together like magnets (src/main/magnets.js); false = off
+  magnetAnimation: 2, // what a snap looks like: 1 = soft glow, 2 = a line closing along the seam (the owner's pick), 3 = impact (sparks, shockwave, the windows jolt; the owner found it far too much)
+  magnetVolume: 0.9, // the snap sound, 0 (silent) to 1
   checkForUpdates: true, // look for a newer Pane on GitHub at start-up (src/main/updater.js)
   clipboardWatch: true, // offer to play YouTube and Twitch links you copy
   // Hotkeys that work even when Pane is not focused. They act on the window you

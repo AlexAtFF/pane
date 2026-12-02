@@ -26,6 +26,7 @@ const clip = require('./clipboard-watch');
 const accounts = require('./accounts');
 const adblock = require('./adblock');
 const priority = require('./priority');
+const magnets = require('./magnets');
 const updater = require('./updater');
 const party = require('./party');
 const history = require('./history');
@@ -83,6 +84,7 @@ const manager = {
     const pw = new PlayerWindow(this, options);
     this.windows.add(pw);
     this.overlays.set(pw.overlay.webContents.id, pw);
+    magnets.refreshSoon(); // a new window may open flush against another
     this.active = pw;
     if (input) pw.load(input);
     return pw;
@@ -119,6 +121,20 @@ const manager = {
     return undefined;
   },
 
+  /** The party one of this PC's windows is in, that another window could be added to. */
+  openParty() {
+    const all = [this.active, ...this.windows].filter((w) => w && !w.destroyed && w.party && !w.party.closed);
+    const found = all.find((w) => w.party.root.connected);
+    return found ? found.party.root : null;
+  },
+
+  /** Make this window a further panel of the watch party another window is in. */
+  addToParty(pw) {
+    const root = this.openParty();
+    if (!root || pw.party) return;
+    root.addWindow(pw);
+  },
+
   /** The name people see you as; kept in settings so it's asked only once. */
   rememberPartyName(name) {
     const clean = String(name || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 24) || party.savedName() || 'Guest';
@@ -133,16 +149,6 @@ const manager = {
       pw.pendingInvite = invite;
       pw.toOverlay('ui', { action: 'party-join', invite });
     }
-  },
-
-  /** Other Pane windows a window can stick to (magnet.js); none when magnets are off. */
-  magnetWindows(pw) {
-    if (config.get().windowMagnets === false) return [];
-    return [...this.windows].filter((o) => o !== pw && !o.destroyed && o.win.isVisible() && !o.win.isMinimized() && !o.win.isMaximized() && !o.win.isFullScreen());
-  },
-
-  magnetRects(pw) {
-    return this.magnetWindows(pw).map((o) => o.win.getBounds());
   },
 
   /** A pinned window gets the PC's attention ahead of whatever it is sitting on (priority.js). */
@@ -404,6 +410,7 @@ function applyConfig(cfg) {
   if (cfg.clipboardWatch) clip.start((link) => manager.offerCopiedLink(link));
   else clip.stop();
   manager.broadcast('config', publicConfig());
+  magnets.refreshSoon(); // magnets may have been switched on or off
 }
 
 function wireIpc() {
@@ -470,6 +477,7 @@ if (!app.requestSingleInstanceLock()) {
     history.load();
     history.onChange((provider) => manager.broadcast('history', { provider }));
     wireIpc();
+    magnets.init(manager);
     await manager.refreshAccounts();
     applyConfig(cfg);
     config.onChange(applyConfig);

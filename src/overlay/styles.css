@@ -2399,3 +2399,161 @@ body.liquifying #draw-cursor {
   border-color: rgba(255, 255, 255, 0.85);
   background: rgba(255, 255, 255, 0.06);
 }
+
+/* ---- window magnets, animation 1: a soft glow on the edge that caught ----------------- */
+
+#snap-glow {
+  position: fixed;
+  z-index: 30;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(var(--glow-dir, to right), rgba(125, 176, 255, 0.95), rgba(125, 176, 255, 0.35) 35%, transparent);
+}
+
+#snap-glow[data-edge='left'],
+#snap-glow[data-edge='right'] { top: 0; bottom: 0; width: 34px; }
+#snap-glow[data-edge='top'],
+#snap-glow[data-edge='bottom'] { left: 0; right: 0; height: 34px; }
+#snap-glow[data-edge='left'] { left: 0; --glow-dir: to right; }
+#snap-glow[data-edge='right'] { right: 0; --glow-dir: to left; }
+#snap-glow[data-edge='top'] { top: 0; --glow-dir: to bottom; }
+#snap-glow[data-edge='bottom'] { bottom: 0; --glow-dir: to top; }
+
+#snap-glow.show {
+  animation: snap-glow 0.55s var(--ease) forwards;
+}
+
+@keyframes snap-glow {
+  0% { opacity: 0; }
+  14% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* ---- animation 3 draws on this (magnet-fx.js impact()) -------------------------------- */
+
+#snap-fx {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 30;
+  pointer-events: none;
+}
+
+/* ---- the tension on a seam while a stuck window is pulled ------------------------------ */
+
+#snap-tension {
+  position: fixed;
+  inset: 0;
+  z-index: 29;
+  pointer-events: none;
+}
+
+.tension {
+  --t: 0;
+  position: absolute;
+  background: color-mix(in srgb, #ffcf6b calc(var(--t) * var(--t) * 100%), #fff);
+  opacity: calc(0.25 + var(--t) * 0.75);
+  border-radius: 3px;
+}
+
+.tension[data-edge='left'],
+.tension[data-edge='right'] {
+  top: var(--from);
+  height: var(--size);
+  width: calc(1px + var(--t) * 4px);
+  transform: scaleY(calc(1 - var(--t) * 0.12)); /* stretched thin as it is pulled */
+}
+
+.tension[data-edge='top'],
+.tension[data-edge='bottom'] {
+  left: var(--from);
+  width: var(--size);
+  height: calc(1px + var(--t) * 4px);
+  transform: scaleX(calc(1 - var(--t) * 0.12));
+}
+
+.tension[data-edge='left'] { left: 0; }
+.tension[data-edge='right'] { right: 0; }
+.tension[data-edge='top'] { top: 0; }
+.tension[data-edge='bottom'] { bottom: 0; }
+
+/* it let go */
+.tension.pop {
+  animation: tension-pop 0.24s ease-out forwards;
+}
+
+@keyframes tension-pop {
+  0% { opacity: 1; filter: brightness(1.6); }
+  100% { opacity: 0; transform: scale(0.2); }
+}
+
+/* ---- the handles a group of stuck-together windows is dragged by ----------------------- */
+
+#seam-handles {
+  position: fixed;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.seam-handle {
+  position: absolute;
+  pointer-events: auto;
+  cursor: grab;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+}
+
+.seam-handle.dragging {
+  cursor: grabbing;
+}
+
+.seam-handle[data-edge='left'],
+.seam-handle[data-edge='right'] { width: 30px; }
+.seam-handle[data-edge='top'],
+.seam-handle[data-edge='bottom'] { height: 20px; }
+.seam-handle[data-edge='left'] { left: 0; }
+.seam-handle[data-edge='right'] { right: 0; }
+.seam-handle[data-edge='top'] { top: 0; }
+.seam-handle[data-edge='bottom'] { bottom: 0; }
+
+/* the grip: a small pill of dots on the seam, only while the mouse is over the window */
+.seam-handle i {
+  border-radius: 6px;
+  background-color: rgba(18, 18, 22, 0.78);
+  background-image: radial-gradient(circle, rgba(255, 255, 255, 0.9) 1.4px, transparent 1.9px);
+  background-size: 7px 7px;
+  background-position: center;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 2px 8px rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  transition: opacity 0.15s ease, transform 0.15s var(--ease), background-color 0.15s ease;
+}
+
+.seam-handle[data-edge='left'] i,
+.seam-handle[data-edge='right'] i { width: 12px; height: 56px; }
+.seam-handle[data-edge='top'] i,
+.seam-handle[data-edge='bottom'] i { width: 56px; height: 12px; }
+.seam-handle[data-edge='left'] i { justify-self: start; margin-left: 5px; }
+.seam-handle[data-edge='right'] i { justify-self: end; margin-right: 5px; }
+.seam-handle[data-edge='top'] i { align-self: start; margin-top: 5px; }
+.seam-handle[data-edge='bottom'] i { align-self: end; margin-bottom: 5px; }
+
+body.ui .seam-handle i {
+  opacity: 0.55;
+}
+
+.seam-handle:hover i,
+.seam-handle.dragging i {
+  opacity: 1;
+  background-color: rgba(125, 176, 255, 0.92);
+  transform: scale(1.12);
+}
+
+/* not while drawing, and not on the start screen's history page */
+body.drawing #seam-handles,
+body.history-open #seam-handles,
+body.palette-open #seam-handles {
+  display: none;
+}
