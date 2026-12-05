@@ -2,8 +2,10 @@
 // Watch history: one list per provider, newest first, never mixed.
 // Stored in history.json (see store.js for the persistence contract).
 //
-// Entry: { id, kind, title, subtitle, live, duration, position, watchedAt, thumb }
-//   id        the provider's key (YouTube video id, "channel:name", "video:123", "clip:slug")
+// Entry: { id, kind, title, subtitle, live, duration, position, watchedAt, thumb, link }
+//   id        the provider's key (YouTube video id, "channel:name", "video:123", "clip:slug";
+//             for a file or another site's page, a hash: "f-…" / "w-…")
+//   link      only for files and other sites: the path / address to open it again
 //   position  where playback was, in seconds (used to resume recordings)
 //   thumb     a remote image address, or "file:<name>" for a frame saved in thumbnails/
 
@@ -81,7 +83,7 @@ function touch(provider, info, { bump = false } = {}) {
   const items = data[provider];
   const index = items.findIndex((e) => e.id === info.id);
   const entry = index >= 0 ? items[index] : { id: info.id, watchedAt: Date.now() };
-  for (const key of ['kind', 'title', 'subtitle', 'live', 'duration', 'position', 'thumb']) {
+  for (const key of ['kind', 'title', 'subtitle', 'live', 'duration', 'position', 'thumb', 'link']) {
     if (info[key] !== undefined && info[key] !== null && info[key] !== '') entry[key] = info[key];
   }
   const isNew = index < 0;

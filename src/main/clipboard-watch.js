@@ -12,7 +12,7 @@ function readLink() {
   try {
     text = clipboard.readText();
   } catch {}
-  return providers.parse(text);
+  return providers.parse(text, { typed: true });
 }
 
 function start(onLink) {
@@ -29,7 +29,7 @@ function start(onLink) {
     }
     if (text === lastText) return;
     lastText = text;
-    const link = providers.parse(text);
+    const link = providers.parse(text, { strict: true }); // not every copied address: only the sites Pane knows
     if (link) onLink(link);
   }, 800);
 }

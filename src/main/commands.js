@@ -30,7 +30,8 @@ function publicConfig() {
     globalHotkeys,
     version: app.getVersion(),
     magnets: { animation: Number(cfg.magnetAnimation) || 2, volume: Math.min(1, Math.max(0, Number(cfg.magnetVolume ?? 0.9))) },
-    providers: providers.list.map((p) => ({ name: p.name, label: p.label, domain: p.account.domain, canSignInHere: !!p.account.signInUrl })),
+    // domain is null for the providers with nothing to sign in to (files, other sites)
+    providers: providers.list.map((p) => ({ name: p.name, label: p.label, empty: p.historyEmpty || null, domain: p.account ? p.account.domain : null, canSignInHere: !!(p.account && p.account.signInUrl) })),
   };
 }
 
@@ -43,11 +44,12 @@ const commands = {
   mute: (pw) => pw.toggleMute(),
   open(pw, { input, newWindow }, manager) {
     if (party.parseInvite(String(input || '')) && /pane:\/\/party\//i.test(String(input))) return manager.openInvite(pw, String(input).trim());
-    const source = providers.parse(String(input || ''));
-    if (!source) return pw.toOverlay('toast', { kind: 'error', text: "That isn't a YouTube or Twitch link" });
+    const source = providers.parse(String(input || ''), { typed: true }); // a link, any web address, or a video file's path
+    if (!source) return pw.toOverlay('toast', { kind: 'error', text: "Pane can't open that" });
     if (newWindow) manager.create(source, { near: pw });
     else pw.load(source);
   },
+  'open-file': (pw, _payload, manager) => manager.openFile(pw),
   reload: (pw) => pw.reload(),
   'update:install': (_pw, _payload, manager) => manager.installUpdate(),
   'rate-hold': (pw, { on, rate }) => pw.holdRate(!!on, rate),

@@ -27,6 +27,8 @@ function getSession() {
   ses.setUserAgent(cleanUserAgent(ses.getUserAgent()));
   // The sites need none of these (notifications, location, camera...).
   ses.setPermissionRequestHandler((_wc, _permission, done) => done(false));
+  // Pane plays pages, it never saves anything from them (a dropped link may turn out to be a download).
+  ses.on('will-download', (event) => event.preventDefault());
   configured = ses;
   return ses;
 }

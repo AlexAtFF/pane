@@ -1,6 +1,6 @@
 # Pane
 
-A Windows desktop player for YouTube and Twitch where every window is nothing but the video.
+A Windows desktop player for YouTube, Twitch, videos on other sites and your own video files, where every window is nothing but the video.
 
 Each window is frameless and locked to the video's shape, so there are no black bars and no page around it. Controls appear only while the mouse is over the window. Open as many windows as you like; each plays its own sound.
 
@@ -9,6 +9,8 @@ Each window is frameless and locked to the video's shape, so there are no black 
 ## What it does
 
 - Plays YouTube videos and live streams, and Twitch channels, past broadcasts and clips, using each site's own player behind a single custom interface.
+- Plays the video on almost any other web page too (X, TikTok, Instagram, Reddit, Vimeo, a direct video address…): drop the link on a window or paste it. Pages that need a sign-in aren't supported yet.
+- Plays video files from your PC: drop them on a window, or right-click > Open file… (Ctrl+O). MP4, MOV, MKV and WebM play as they are; AVI, WMV and other formats play when [FFmpeg](https://ffmpeg.org/) is installed on the PC (Pane doesn't include it).
 - Shows nothing about the video unless you hover: no title, no viewer count, no permanent chrome.
 - Hover controls: back, new window, pin on top, play/pause and step buttons in the middle, seek bar, volume, captions, live chat panel, quality and speed, full screen.
 - Speed slider right on the bar: anything from 0.25x to 3x in 0.05 steps (1.05x if you like).
@@ -20,7 +22,7 @@ Each window is frameless and locked to the video's shape, so there are no black 
 - Pin a window on top of a full-screen game; while pinned, Pane gets CPU and graphics priority so the video stays smooth.
 - Picks the highest available quality by default.
 - Drag the video to move the window (Windows Snap works); resize from any edge and the window keeps the video's shape.
-- Watch history per site, YouTube and Twitch side by side, with resume for recordings.
+- Watch history per source (YouTube, Twitch, files, other sites), all on one page, with resume for recordings.
 - Click and hold the video to play at 2x while held; drag up or down to change that speed, or right to lock it.
 - Paste or drop a link, or let Pane offer links you copy. Global hotkeys work when Pane isn't focused. Press `?` in a window for the full shortcut list.
 - Blocks the sites' ads by default (right-click, **Block ads**, to turn it off).

@@ -181,7 +181,7 @@ const api = {
 
   async pasteLink(newWindow) {
     const link = await pane.ask('clipboard-link');
-    if (!link) return showToast({ kind: 'error', text: 'No YouTube or Twitch link on the clipboard' });
+    if (!link) return showToast({ kind: 'error', text: 'No link on the clipboard' });
     pane.send('open', { input: link.url, newWindow });
   },
 
@@ -951,6 +951,12 @@ function closeTransient() {
 // ---- drag and drop --------------------------------------------------------------------------
 
 let dragDepth = 0;
+let dragSeen = null;
+const endDrag = () => {
+  dragDepth = 0;
+  clearTimeout(dragSeen);
+  body.classList.remove('dropping');
+};
 
 window.addEventListener('dragenter', (e) => {
   e.preventDefault();
@@ -960,21 +966,30 @@ window.addEventListener('dragenter', (e) => {
 window.addEventListener('dragover', (e) => {
   e.preventDefault();
   e.dataTransfer.dropEffect = 'copy';
+  // "dragover" keeps coming while something is held over the window. If the drag ends
+  // somewhere else and its "dragleave" is missed, the hint must not stay up.
+  clearTimeout(dragSeen);
+  dragSeen = setTimeout(endDrag, 1500);
 });
 window.addEventListener('dragleave', () => {
   dragDepth -= 1;
-  if (dragDepth <= 0) {
-    dragDepth = 0;
-    body.classList.remove('dropping');
-  }
+  if (dragDepth <= 0) endDrag();
 });
 window.addEventListener('drop', (e) => {
   e.preventDefault();
-  dragDepth = 0;
-  body.classList.remove('dropping');
+  endDrag();
+  // Video files from this PC, or a link dragged out of a browser. The first one plays (Ctrl:
+  // in a new window; Shift: it is queued instead, like in the link box), the rest are queued.
+  const files = [...(e.dataTransfer.files || [])].map((f) => pane.pathOf(f)).filter(Boolean);
   const text = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '';
-  const first = text.split(/\r?\n/).find((line) => line && !line.startsWith('#'));
-  if (first) pane.send('open', { input: first.trim(), newWindow: e.shiftKey });
+  const links = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
+  const all = files.length ? files : links.slice(0, 1);
+  if (!all.length) return;
+  closeTransient();
+  all.slice(0, 50).forEach((input, i) => {
+    if (i === 0 && !e.shiftKey) pane.send('open', { input, newWindow: e.ctrlKey });
+    else pane.send('queue:add', { input });
+  });
 });
 
 // ---- keyboard ---------------------------------------------------------------------------------

@@ -357,7 +357,7 @@ class Party {
         this.hostApply(msg, member.name);
         break;
       case 'load': {
-        const source = providers.parse(String(msg.link || ''));
+        const source = providers.parse(String(msg.link || ''), { remote: true });
         if (source && keyOf(source) !== keyOf(this.pw.source)) {
           this.wantPlaying = true;
           this.pw.load(source, { fromParty: true });
@@ -625,7 +625,7 @@ class Party {
     if (t - (this.lastPanelReq || 0) < 1500) return;
     this.lastPanelReq = t;
     const n = typeof msg.n === 'string' && /^[a-z0-9]{4,16}$/.test(msg.n) ? msg.n : null;
-    const source = msg.link ? providers.parse(String(msg.link)) : null;
+    const source = msg.link ? providers.parse(String(msg.link), { remote: true }) : null;
     if (msg.link && !source) return;
     const wins = this.windows();
     const pw = this.pw.manager.create(source, { near: wins[wins.length - 1] });
@@ -1045,7 +1045,7 @@ class Party {
     const pw = this.pw;
     // Same video
     if (r.link && r.key !== keyOf(pw.source)) {
-      const source = providers.parse(r.link);
+      const source = providers.parse(r.link, { remote: true });
       if (source && keyOf(source) !== this.loadingKey) {
         this.loadingKey = keyOf(source);
         pw.load(source, { fromParty: true });
@@ -1284,7 +1284,7 @@ class Party {
     this.pw.queue = items
       .slice(0, 100)
       .map((it) => {
-        const source = providers.parse(String((it && it.link) || ''));
+        const source = providers.parse(String((it && it.link) || ''), { remote: true });
         if (!source) return null;
         const thumb = typeof it.thumb === 'string' && /^https:\/\/i\.ytimg\.com\//.test(it.thumb) ? it.thumb : null;
         return { source, title: clampText(it.title, 200) || 'Video', thumb };
@@ -1298,7 +1298,7 @@ class Party {
     if (!this.isHost) return this.send(this.hostId, { type: 'queue-op', op: msg.op, link: msg.link, index: msg.index });
     const index = Number.isInteger(msg.index) ? msg.index : -1;
     if (msg.op === 'add') {
-      const source = providers.parse(String(msg.link || ''));
+      const source = providers.parse(String(msg.link || ''), { remote: true });
       if (source) this.pw.enqueue(source, { fromParty: true });
     } else if (msg.op === 'next') this.pw.playNext(0);
     else if (msg.op === 'play') this.pw.playNext(index);

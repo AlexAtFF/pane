@@ -2,7 +2,7 @@
 // App entry point: owns the set of video windows and everything app-wide
 // (settings, global hotkeys, clipboard watching, accounts, watch history).
 
-const { app, ipcMain, clipboard, nativeTheme, Menu, screen, dialog } = require('electron');
+const { app, ipcMain, clipboard, nativeTheme, Menu, screen, dialog, protocol } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -29,6 +29,7 @@ const priority = require('./priority');
 const magnets = require('./magnets');
 const updater = require('./updater');
 const friends = require('./friends');
+const media = require('./media');
 const party = require('./party');
 const history = require('./history');
 const providers = require('./providers');
@@ -50,9 +51,17 @@ function unwrap(arg) {
     return '';
   }
 }
-const linkFromArgs = (argv) => argv.map((a) => providers.parse(unwrap(a))).find(Boolean) || null;
+// Given as it is, an argument may also be a video file (a file dropped on Pane.exe, "Open with")
+// or any web address; inside a pane:// address, which any web page can send, only the sites Pane
+// knows by name.
+const isPaneLink = (a) => typeof a === 'string' && a.toLowerCase().startsWith(`${LINK_SCHEME}:`);
+const parseArg = (a) => (isPaneLink(a) ? providers.parse(unwrap(a), { remote: true, strict: true }) : providers.parse(a));
+const linkFromArgs = (argv) => argv.map(parseArg).find(Boolean) || null;
 // Every link on the command line (an update restarts Pane with the videos that were open).
-const linksFromArgs = (argv) => argv.map((a) => providers.parse(unwrap(a))).filter(Boolean);
+const linksFromArgs = (argv) => argv.map(parseArg).filter(Boolean);
+
+// The address Pane's own page for a video file is served under (media.js).
+protocol.registerSchemesAsPrivileged([media.privileges]);
 // pane://queue?url=<link> (the extension's "Add to Pane queue") adds instead of playing.
 const wantsQueue = (argv) => argv.some((a) => typeof a === 'string' && /^pane:\/\/queue\b/i.test(a));
 
@@ -103,6 +112,8 @@ const manager = {
 
   /** Start a watch party in this window; it becomes the host. */
   startParty(pw, name) {
+    // A file on this PC can't be the party's video: the others don't have it.
+    if (pw.provider && pw.provider.local) return void pw.toOverlay('toast', { kind: 'error', text: "A file on your PC can't be played in a watch party" });
     const clean = this.rememberPartyName(name);
     if (pw.party) pw.party.end(null);
     pw.party = new party.Party(pw, { role: 'host', name: clean });
@@ -133,6 +144,7 @@ const manager = {
   addToParty(pw) {
     const root = this.openParty();
     if (!root || pw.party) return;
+    if (pw.provider && pw.provider.local) return void pw.toOverlay('toast', { kind: 'error', text: "A file on your PC can't be played in a watch party" });
     root.addWindow(pw);
   },
 
@@ -245,7 +257,7 @@ const manager = {
     const link = clip.readLink();
     const current = this.activeWindow();
     if (!link) {
-      if (current) current.toOverlay('toast', { kind: 'error', text: 'No YouTube or Twitch link on the clipboard' });
+      if (current) current.toOverlay('toast', { kind: 'error', text: 'No link on the clipboard' });
       return;
     }
     const pw = current && !current.source ? current : this.create(null);
@@ -273,7 +285,9 @@ const manager = {
       // the live point (spoilers), so it is left out. Twitch live can't be rewound anyway.
       if (s.isLive && s.seekEnd > s.seekStart) continue;
       const at = s.isLive || s.kind === 'clip' ? 0 : Math.floor(s.time || 0);
-      const link = pw.provider.link(s.id, at);
+      let link = pw.provider.own ? pw.source.link : pw.provider.link(s.id, at);
+      // a file's path may have spaces: quoted, so it reaches the new Pane as one argument
+      if (link && pw.provider.local) link = `"${link}"`;
       if (link) reopen.push(link);
     }
     return updater.install({ reopen, quit: () => app.quit() });
@@ -282,7 +296,7 @@ const manager = {
   copyLink(pw, atTime) {
     const s = pw.state;
     if (!s.id || !pw.provider) return;
-    const text = pw.provider.shareLink(s.id, atTime && !s.isLive ? Math.floor(s.time || 0) : 0);
+    const text = pw.provider.shareLink(s.id, atTime && !s.isLive ? Math.floor(s.time || 0) : 0, pw.source);
     if (!text) return;
     clip.ignore(text);
     clipboard.writeText(text);
@@ -298,8 +312,12 @@ const manager = {
     const { resume } = config.get().history;
     // Pick a recording back up where it was left, unless it had barely started or was nearly over.
     const canResume = resume && !entry.live && entry.duration > 60 && entry.position > 15 && entry.position < entry.duration - 20;
-    const source = provider.parse(provider.link(id, canResume ? entry.position : 0) || '');
-    if (!source) return;
+    const source = provider.parse(provider.link(id, canResume ? entry.position : 0, entry) || '', { typed: true });
+    if (!source) {
+      if (provider.local) pw.toOverlay('toast', { kind: 'error', text: "That file isn't there any more" });
+      return;
+    }
+    if (provider.own && canResume) source.start = entry.position; // its address has no place for a time
     if (newWindow) this.create(source, { near: pw });
     else pw.load(source);
   },
@@ -318,6 +336,19 @@ const manager = {
     if (response === 0) history.clear(providerName);
   },
 
+  /** "Open file…": pick video files from this PC. The first plays here, the rest are queued. */
+  async openFile(pw) {
+    const picked = await dialog.showOpenDialog(pw.win, {
+      title: 'Open a video',
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Videos', extensions: providers.get('file').EXTENSIONS }, { name: 'All files', extensions: ['*'] }],
+    });
+    if (picked.canceled || pw.destroyed) return;
+    const sources = picked.filePaths.map((f) => providers.parse(f)).filter(Boolean);
+    if (!sources.length) return void pw.toOverlay('toast', { kind: 'error', text: "Pane can't open that" });
+    if (pw.load(sources[0])) for (const source of sources.slice(1)) pw.enqueue(source);
+  },
+
   setHistoryTab(name) {
     if (!providers.get(name) || name === this.historyTab) return;
     this.historyTab = name;
@@ -327,7 +358,7 @@ const manager = {
   // ---- accounts -----------------------------------------------------------------
 
   async refreshAccounts() {
-    for (const provider of providers.list) this.accounts[provider.name] = await accounts.isSignedIn(provider);
+    for (const provider of providers.list) if (provider.account) this.accounts[provider.name] = await accounts.isSignedIn(provider);
     this.broadcast('account', { ...this.accounts });
     return this.accounts;
   },
@@ -361,7 +392,7 @@ const manager = {
 
   async signIn(name) {
     const provider = providers.get(name);
-    if (!provider) return;
+    if (!provider || !provider.account) return;
     const before = this.accounts[name];
     await accounts.signIn(provider);
     await this.refreshAccounts();
@@ -370,7 +401,7 @@ const manager = {
 
   async importSignIn(name, text) {
     const provider = providers.get(name);
-    if (!provider) return { ok: false, count: 0, signedIn: false, error: 'Unknown site.' };
+    if (!provider || !provider.account) return { ok: false, count: 0, signedIn: false, error: 'Unknown site.' };
     const result = await accounts.importCookies(provider, text);
     this.logAccount(name, 'import', { cookies: result.count, signedIn: !!result.signedIn });
     await this.refreshAccounts();
@@ -399,7 +430,7 @@ const manager = {
 
   async signOut(pw, name) {
     const provider = providers.get(name);
-    if (!provider) return;
+    if (!provider || !provider.account) return;
     const { response } = await dialog.showMessageBox(pw.win, {
       type: 'question',
       buttons: ['Sign out', 'Cancel'],
@@ -522,6 +553,7 @@ if (!app.requestSingleInstanceLock()) {
     // Tell Windows that pane:// links belong to this app (per user; only the installed copy claims them).
     if (app.isPackaged) app.setAsDefaultProtocolClient(LINK_SCHEME);
     adblock.install(accounts.getSession());
+    media.install(accounts.getSession());
     manager.restoreState();
     history.load();
     history.onChange((provider) => manager.broadcast('history', { provider }));
@@ -552,6 +584,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => {
     hotkeys.unregisterAll();
     friends.stop();
+    media.stop();
     clip.stop();
     history.flush();
   });

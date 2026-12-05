@@ -22,6 +22,7 @@ export function createAccounts({ pane, ctx, modal, toast }) {
     const nodes = [el('h2', '', 'Accounts')];
     nodes.push(el('p', '', 'Signing in gets you your subscriptions and perks, such as no ads with YouTube Premium or Twitch Turbo.'));
     for (const p of ctx.cfg.providers) {
+      if (!p.domain) continue; // files, other sites: nothing to sign in to
       const signedIn = !!ctx.accounts[p.name];
       const item = el('div', 'acct');
       item.append(el('span', 'acct-name', p.label));

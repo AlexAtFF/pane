@@ -11,7 +11,8 @@ function show(pw, manager) {
   const w = pw.winState();
   const provider = pw.provider;
   const site = provider ? provider.label : 'site';
-  const pageLink = provider && s.id ? provider.link(s.id) : null;
+  const pageLink = provider && s.id ? provider.link(s.id, 0, pw.source) : null;
+  const isFile = !!(provider && provider.local);
   const copied = clip.readLink();
   const hint = (accelerator) => ({ accelerator, registerAccelerator: false });
   const update = require('./updater').view();
@@ -22,6 +23,7 @@ function show(pw, manager) {
   const template = [
     { label: 'Back to start', enabled: !!pw.source, ...hint('Backspace'), click: () => pw.unload() },
     { label: 'Open link…', ...hint('Ctrl+L'), click: () => pw.toOverlay('ui', { action: 'palette' }) },
+    { label: 'Open file…', ...hint('Ctrl+O'), click: () => manager.openFile(pw) },
     { label: 'History', ...hint('Ctrl+H'), click: () => pw.toOverlay('ui', { action: 'history' }) },
     { label: 'Play copied link', ...hint('Ctrl+V'), enabled: !!copied, click: () => pw.load(copied) },
     {
@@ -60,9 +62,10 @@ function show(pw, manager) {
       click: () => pw.toggleChat(),
     },
     { type: 'separator' },
-    { label: 'Copy link', enabled: !!pageLink, ...hint('Ctrl+C'), click: () => manager.copyLink(pw, false) },
-    { label: 'Copy link at current time', enabled: !!pageLink && !s.isLive && s.kind !== 'clip', click: () => manager.copyLink(pw, true) },
-    { label: `Open on ${site}`, enabled: !!pageLink, click: () => shell.openExternal(pageLink) },
+    { label: isFile ? 'Copy file path' : 'Copy link', enabled: !!pageLink, ...hint('Ctrl+C'), click: () => manager.copyLink(pw, false) },
+    { label: 'Copy link at current time', visible: !(provider && provider.own), enabled: !!pageLink && !s.isLive && s.kind !== 'clip', click: () => manager.copyLink(pw, true) },
+    { label: 'Show in folder', visible: isFile, enabled: !!pageLink, click: () => shell.showItemInFolder(pageLink) },
+    { label: provider && provider.own ? 'Open in browser' : `Open on ${site}`, visible: !isFile, enabled: !!pageLink, click: () => /^https?:/i.test(pageLink) && shell.openExternal(pageLink) },
     { label: 'Reload', enabled: !!pw.source, ...hint('Ctrl+R'), click: () => pw.reload() },
     { type: 'separator' },
     {

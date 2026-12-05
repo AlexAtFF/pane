@@ -92,7 +92,7 @@ export function createHistory({ pane, ctx, onOpen }) {
         head.append(el('span', 'h-col-name', p.label), count, el('span', 'spacer'), clear);
         const list = el('div', 'history-list');
         col.append(head, list);
-        columns.set(p.name, { list, clear, count, request: 0, label: p.label });
+        columns.set(p.name, { list, clear, count, request: 0, label: p.label, empty: p.empty });
         return col;
       }),
     );
@@ -107,7 +107,7 @@ export function createHistory({ pane, ctx, onOpen }) {
     c.clear.disabled = entries.length === 0;
     c.count.textContent = entries.length ? String(entries.length) : '';
     if (!entries.length) {
-      c.list.replaceChildren(el('p', 'history-empty', `What you watch on ${c.label} will be listed here.`));
+      c.list.replaceChildren(el('p', 'history-empty', c.empty || `What you watch on ${c.label} will be listed here.`));
       return;
     }
     const scroll = c.list.scrollTop;

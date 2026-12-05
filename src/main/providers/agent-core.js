@@ -28,7 +28,7 @@
     if (window.__paneAgent) return;
 
     // What this window wants, regardless of what the site remembers from elsewhere.
-    const desired = { volume: null, muted: null, quality: 'auto', blockAds: false, rate: 1 };
+    const desired = { volume: null, muted: null, quality: 'auto', blockAds: false, rate: 1, start: 0 };
 
     // Volume above 100% (up to VOLUME_MAX, like VLC). The site's player stops at 100%, so the
     // rest is a Web Audio gain after the <video>: desired.volume (what the player gets) is at
@@ -182,6 +182,7 @@
         if (typeof opts.quality === 'string') desired.quality = opts.quality;
         if (typeof opts.blockAds === 'boolean') desired.blockAds = opts.blockAds;
         if (typeof opts.rate === 'number' && opts.rate > 0) desired.rate = opts.rate;
+        if (typeof opts.start === 'number' && opts.start > 0) desired.start = opts.start; // where to resume (file, web)
         applyAudio();
       },
     };

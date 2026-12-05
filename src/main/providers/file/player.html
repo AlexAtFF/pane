@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- The page that plays a video file from this PC (served by src/main/media.js as
+     pane-file://local/player.html?f=<token>). It is only this <video>; file/agent.js, injected
+     by Pane like every provider's agent, gives it its source and drives it. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Pane</title>
+  </head>
+  <body>
+    <video id="v" playsinline preload="auto"></video>
+  </body>
+</html>

@@ -1,0 +1,23 @@
+/* Pane's own page for a video file on this PC (player.html): the video and nothing else. */
+
+html,
+body {
+  margin: 0 !important;
+  height: 100% !important;
+  background: #000 !important;
+  overflow: hidden !important;
+}
+
+video {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  object-fit: contain !important;
+  background: #000 !important;
+}
+
+/* Set by agent-core.js when the window already matches the video's shape. */
+html.pane-cover video {
+  object-fit: cover !important;
+}

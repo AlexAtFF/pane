@@ -384,10 +384,15 @@ class PlayerWindow {
    * @returns {boolean} false if the text was not a link Pane can play
    */
   load(input, opts = {}) {
-    const source = typeof input === 'string' ? providers.parse(input) : input;
+    const source = typeof input === 'string' ? providers.parse(input, { typed: true }) : input;
     const provider = source && providers.get(source.provider);
     if (!provider) {
-      this.toOverlay('toast', { kind: 'error', text: "That isn't a YouTube or Twitch link" });
+      this.toOverlay('toast', { kind: 'error', text: "Pane can't open that" });
+      return false;
+    }
+    if (provider.local && this.party) {
+      // The others don't have the file, and Pane doesn't send it to them.
+      this.toOverlay('toast', { kind: 'error', text: "A file on your PC can't be played in a watch party" });
       return false;
     }
     this.source = source;
@@ -419,6 +424,7 @@ class PlayerWindow {
     if (!this.source) return;
     const s = this.state;
     if (opts.keepTime && this.provider && s.ready && s.id && !s.isLive && s.time > 5) {
+      if (this.provider.own) return void this.load({ ...this.source, start: s.time });
       const resumed = providers.parse(this.provider.link(s.id, s.time) || '');
       if (resumed) return void this.load(resumed);
     }
@@ -488,6 +494,8 @@ class PlayerWindow {
         contextIsolation: true,
         autoplayPolicy: 'no-user-gesture-required',
         backgroundThrottling: false,
+        // the bridge in embedded frames too: on any other site the video is often in one (web/agent.js)
+        nodeIntegrationInSubFrames: true,
       },
     });
     this.page.setBackgroundColor('#000000');
@@ -499,16 +507,36 @@ class PlayerWindow {
     wc.on('did-navigate', () => {
       this.accepting = true;
     });
+    // Put the provider's agent into the page (and, for a provider that wants it, into every
+    // frame of the page). Running it again where it already runs does nothing.
+    const inject = () => {
+      const provider = this.provider;
+      if (!provider || this.destroyed || wc.isDestroyed()) return;
+      const start = (this.source && this.source.start) || 0;
+      const setup = JSON.stringify({ ...this.audio, quality: this.quality, rate: this.rate, blockAds: adblock.enabled(), start });
+      const script = `${providers.agentCore};${provider.agent};window.__paneAgent && window.__paneAgent.configure(${setup});0`;
+      if (!provider.allFrames) return void wc.executeJavaScript(script, true).catch(() => {});
+      try {
+        for (const frame of wc.mainFrame.framesInSubtree) frame.executeJavaScript(script, true).catch(() => {});
+      } catch {}
+    };
+    let loads = 0;
     wc.on('dom-ready', () => {
       const provider = this.provider;
       if (!provider) return;
       wc.insertCSS(provider.css, { cssOrigin: 'user' }).catch(() => {});
-      const setup = JSON.stringify({ ...this.audio, quality: this.quality, rate: this.rate, blockAds: adblock.enabled() });
-      const script = `${providers.agentCore};${provider.agent};window.__paneAgent && window.__paneAgent.configure(${setup});0`;
-      wc.executeJavaScript(script, true).catch(() => {});
+      inject();
+      if (!provider.allFrames) return;
+      // Frames arrive when they like (and many pages build them late): look again a few times.
+      const mine = ++loads;
+      for (const ms of [1200, 3000, 6000, 12000]) setTimeout(() => mine === loads && this.provider === provider && inject(), ms);
     });
+    wc.on('did-frame-finish-load', (_e, isMainFrame) => {
+      if (!isMainFrame && this.provider && this.provider.allFrames) inject();
+    });
+    wc.on('will-prevent-unload', (event) => event.preventDefault()); // a page's "Leave site?" never holds a window up
     wc.on('did-fail-load', (_e, code, description, _url, isMainFrame) => {
-      if (isMainFrame && code !== -3) this.setError(`Couldn't reach ${this.provider ? this.provider.label : 'the site'} (${description || code}).`);
+      if (isMainFrame && code !== -3) this.setError(`Couldn't reach ${this.provider && !this.provider.own ? this.provider.label : (this.source && this.source.host) || 'the site'} (${description || code}).`);
     });
     wc.on('render-process-gone', () => this.setError('The video stopped unexpectedly. Press Ctrl+R to reload.'));
     this.layout();
@@ -518,6 +546,12 @@ class PlayerWindow {
     if (this.destroyed || !this.source || !this.accepting) return;
     const s = sanitize(raw);
     if (!s) return;
+    if (this.provider.own) {
+      // A file or another site's page: the id is Pane's (a hash), the name is the file's / the page's.
+      s.id = this.source.id;
+      s.title = this.source.title || this.pageTitle() || s.title || this.source.host || '';
+      s.subtitle = this.source.host || '';
+    }
     const firstPicture = s.ready && !this.everReady;
     if (s.ready) this.everReady = true;
     if (!this.everReady && !s.error && this.stalled) s.error = this.stalled;
@@ -547,6 +581,16 @@ class PlayerWindow {
     }
   }
 
+  /** The page's own title, when it says something (not an address, not a notification count). */
+  pageTitle() {
+    let title = '';
+    try {
+      title = this.page.webContents.getTitle() || '';
+    } catch {}
+    title = title.replace(/^\(\d+\+?\)\s*/, '').trim();
+    return /^(https?:|about:|[\w.-]+\.\w+(:\d+)?\/)/i.test(title) ? '' : title.slice(0, 200);
+  }
+
   // ---- queue ------------------------------------------------------------------
 
   /** What the overlay shows of the queue. */
@@ -568,9 +612,13 @@ class PlayerWindow {
 
   /** Add a video to the end of this window's queue. With nothing playing, it plays now. */
   enqueue(input, opts = {}) {
-    const source = typeof input === 'string' ? providers.parse(input) : input;
+    const source = typeof input === 'string' ? providers.parse(input, { typed: true }) : input;
     if (!source || !providers.get(source.provider)) {
-      this.toOverlay('toast', { kind: 'error', text: "That isn't a YouTube or Twitch link" });
+      this.toOverlay('toast', { kind: 'error', text: "Pane can't open that" });
+      return false;
+    }
+    if (providers.get(source.provider).local && this.party) {
+      this.toOverlay('toast', { kind: 'error', text: "A file on your PC can't be played in a watch party" });
       return false;
     }
     if (!opts.fromParty && this.partyQueue('add', { link: source.url })) {
@@ -646,6 +694,7 @@ class PlayerWindow {
     };
     const remote = provider.thumbnail(s);
     if (remote) info.thumb = remote;
+    if (provider.own && this.source && this.source.link) info.link = this.source.link; // to open it again
     history.touch(provider.name, info, { bump: !h.bumped });
     h.bumped = true;
     // Sites without a thumbnail address get a frame from the player, refreshed now and then.

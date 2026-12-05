@@ -43,6 +43,7 @@ export const keymap = [
   { group: 'Links', keys: ['Ctrl+Shift+v'], label: 'Ctrl Shift V', desc: 'Play copied link in new window', run: (api) => api.pasteLink(true) },
   { group: 'Links', keys: ['Backspace', 'Alt+ArrowLeft'], label: 'Backspace', desc: 'Back to the start screen', run: (api) => api.send('back') },
   { group: 'Links', keys: ['Ctrl+l', 'o'], label: 'Ctrl L', desc: 'Link box (Enter plays, Shift+Enter queues)', run: (api) => api.openPalette() },
+  { group: 'Links', keys: ['Ctrl+o'], label: 'Ctrl O', desc: 'Open a video file', run: (api) => api.send('open-file') },
   { group: 'Links', keys: ['Ctrl+h'], label: 'Ctrl H', desc: 'History', run: (api) => api.openHistory() },
   { group: 'Links', keys: ['Ctrl+c'], label: 'Ctrl C', desc: 'Copy link', run: (api) => api.send('copy-link', { atTime: false }) },
   { group: 'Links', keys: ['Ctrl+r', 'F5'], label: 'Ctrl R', desc: 'Reload', run: (api) => api.send('reload') },

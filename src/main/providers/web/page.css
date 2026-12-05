@@ -1,0 +1,75 @@
+/* Any web page with a video on it (the "web" provider). Used twice: injected into the page as a
+   user stylesheet, and adopted by agent.js into the page, into each frame and into every shadow
+   tree on the way to the video (a user stylesheet's selectors don't reach in there).
+
+   agent.js marks three things with attributes (attributes, not classes: a site's own scripts
+   rewrite class names, and would wipe ours):
+     html[data-pane-solo]   the page has a video and Pane is showing only that
+     [data-pane="show"]     the <video> (or the <iframe> the video is in): fills the window
+     [data-pane="up"]       everything it sits inside: must not trap or clip it
+   Everything else is made invisible, not removed: the site's player keeps working. */
+
+::-webkit-scrollbar {
+  display: none !important;
+}
+
+html[data-pane-solo],
+html[data-pane-solo] body {
+  visibility: hidden !important;
+  background: #000 !important;
+  overflow: hidden !important;
+}
+
+/* (not only inside <body>: sites hang consent boxes straight off <html>) */
+html[data-pane-solo] * {
+  visibility: hidden !important;
+}
+
+[data-pane='show'][data-pane='show'][data-pane='show'] {
+  visibility: visible !important;
+  display: block !important;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  transform: none !important;
+  opacity: 1 !important;
+  filter: none !important;
+  clip-path: none !important;
+  mask: none !important;
+  object-fit: contain !important;
+  object-position: center !important;
+  background: #000 !important;
+  z-index: 2147483647 !important;
+}
+
+/* Set by agent-core.js when the window already matches the video's shape. */
+html.pane-cover [data-pane='show'][data-pane='show'][data-pane='show'] {
+  object-fit: cover !important;
+}
+
+/* Any of these on something the video sits inside would make "fixed" mean "fixed to that box". */
+[data-pane='up'][data-pane='up'][data-pane='up'] {
+  transform: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  perspective: none !important;
+  contain: none !important;
+  container-type: normal !important;
+  will-change: auto !important;
+  clip-path: none !important;
+  mask: none !important;
+  opacity: 1 !important;
+  overflow: visible !important;
+  content-visibility: visible !important;
+  animation: none !important;
+  transition: none !important;
+}
