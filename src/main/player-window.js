@@ -938,13 +938,40 @@ class PlayerWindow {
       event.preventDefault();
       external(target);
     });
-    wc.loadURL(url).catch(() => {});
+    const replay = this.provider.chatReplay && this.provider.chatReplay.test(url) ? this.provider.chatReplay : null;
+    if (replay) this.followReplay(view, replay);
+    (replay ? adblock.prepare(wc) : Promise.resolve()).then(() => {
+      if (!wc.isDestroyed()) wc.loadURL(url).catch(() => {});
+    });
     this.chatView = view;
     this.chatUrl = url;
     this.chatOpen = true;
     this.win.contentView.addChildView(view, 0); // behind the video: it slides out from under it
     this.fitPanels(null, 'chat');
     this.sendWinState();
+  }
+
+  /**
+   * A recording's chat replay (a provider's `chatReplay`, see twitch/replay.js): the chat panel
+   * holds the site's own page for the recording, whose player is kept where ours is, once a
+   * second, so its chat shows what was said at this point. That page is never heard.
+   */
+  followReplay(view, replay) {
+    const wc = view.webContents;
+    wc.setAudioMuted(true);
+    wc.on('dom-ready', () => wc.insertCSS(replay.css).catch(() => {}));
+    const timer = setInterval(() => {
+      if (this.destroyed || wc.isDestroyed() || this.chatView !== view) return void clearInterval(timer);
+      const s = this.state;
+      if (!s.ready || wc.isLoading()) return;
+      const held = s.paused || s.buffering || (s.ad && s.ad.showing);
+      const time = s.time + (held ? 0 : ((Date.now() - this.stateAt) / 1000) * (s.rate || 1));
+      wc.executeJavaScript(replay.script({ time, paused: !!held, rate: s.rate || 1 }), true)
+        .then((got) => {
+          this.replayState = got;
+        })
+        .catch(() => {});
+    }, 1000);
   }
 
   closeChat() {

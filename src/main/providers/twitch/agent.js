@@ -146,7 +146,7 @@ window.__paneAgentStart &&
 
       s.captions = { available: false, on: false };
       s.ad = { showing: !!document.querySelector('[data-a-target="video-ad-label"], [data-a-target="video-ad-countdown"]'), skippable: false };
-      s.chatAvailable = kind === 'channel' && s.isLive;
+      s.chatAvailable = (kind === 'channel' && s.isLive) || kind === 'video'; // live chat, or a past broadcast's chat replay
       s.gate = gateButton() ? 'This stream is marked for mature audiences.' : null;
       return s;
     }

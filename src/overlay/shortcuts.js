@@ -3,6 +3,8 @@
 // entries with a `label` and `desc` are listed in the shortcuts sheet (press ?).
 // System-wide hotkeys live in settings.json + src/main/hotkeys.js instead.
 
+const stepText = (seconds) => (Number(seconds) === 60 ? '1 minute' : `${seconds} seconds`);
+
 /** Normalises a key event to a string such as "Space", "k", "Ctrl+Shift+v", "ArrowLeft", "?". */
 export function comboOf(e) {
   let key;
@@ -17,8 +19,8 @@ const digits = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 export const keymap = [
   { group: 'Playback', keys: ['Space', 'k'], label: 'Space', desc: 'Play or pause', run: (api) => api.togglePlay(true) },
-  { group: 'Playback', keys: ['ArrowLeft'], label: '←', desc: 'Back 5 seconds', run: (api) => api.seekBy(-api.ctx.cfg.playback.seekStep) },
-  { group: 'Playback', keys: ['ArrowRight'], label: '→', desc: 'Forward 5 seconds', run: (api) => api.seekBy(api.ctx.cfg.playback.seekStep) },
+  { group: 'Playback', keys: ['ArrowLeft'], label: '←', desc: (cfg) => `Back ${stepText(cfg.playback.seekStep)}`, run: (api) => api.seekBy(-api.ctx.cfg.playback.seekStep) },
+  { group: 'Playback', keys: ['ArrowRight'], label: '→', desc: (cfg) => `Forward ${stepText(cfg.playback.seekStep)}`, run: (api) => api.seekBy(api.ctx.cfg.playback.seekStep) },
   { group: 'Playback', keys: ['j'], label: 'J', desc: 'Back 10 seconds', run: (api) => api.seekBy(-api.ctx.cfg.playback.seekStepLarge) },
   { group: 'Playback', keys: ['l'], label: 'L', desc: 'Forward 10 seconds', run: (api) => api.seekBy(api.ctx.cfg.playback.seekStepLarge) },
   { group: 'Playback', keys: digits, label: '0 – 9', desc: 'Jump to 0% – 90%', run: (api, e) => api.seekFraction(Number(e.key) / 10) },
@@ -32,7 +34,7 @@ export const keymap = [
   { group: 'Sound and picture', keys: ['ArrowDown'], label: '↓', desc: 'Volume down', run: (api) => api.nudgeVolume(-1) },
   { group: 'Sound and picture', keys: ['m'], label: 'M', desc: 'Mute', run: (api) => api.toggleMute(true) },
   { group: 'Sound and picture', keys: ['c'], label: 'C', desc: 'Captions', run: (api) => api.toggleCaptions() },
-  { group: 'Sound and picture', keys: ['h'], label: 'H', desc: 'Live chat', run: (api) => api.send('chat:toggle') },
+  { group: 'Sound and picture', keys: ['h'], label: 'H', desc: 'Live chat / chat replay', run: (api) => api.send('chat:toggle') },
 
   { group: 'Window', keys: ['f', 'F11'], label: 'F', desc: 'Full screen', run: (api) => api.send('window:fullscreen') },
   { group: 'Window', keys: ['t'], label: 'T', desc: 'Keep on top', run: (api) => api.togglePin() },

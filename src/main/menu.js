@@ -54,7 +54,7 @@ function show(pw, manager) {
     { label: 'Always on top', type: 'checkbox', checked: w.pinned, ...hint('T'), click: () => pw.togglePin() },
     { label: 'Full screen', type: 'checkbox', checked: w.fullscreen, ...hint('F'), click: () => pw.toggleFullScreen() },
     {
-      label: 'Live chat',
+      label: s.isLive ? 'Live chat' : 'Chat replay',
       type: 'checkbox',
       checked: w.chatOpen,
       visible: !!s.chatAvailable || w.chatOpen,
@@ -111,4 +111,23 @@ function showClose(pw, manager) {
   Menu.buildFromTemplate(closeTemplate(pw, manager)).popup({ window: pw.win });
 }
 
-module.exports = { show, showClose, closeTemplate };
+/** How far the step buttons (and the arrow keys) jump: the choices of their right-click menu. */
+const STEPS = [5, 10, 15, 30, 60];
+const stepLabel = (seconds) => (seconds === 60 ? '1 minute' : `${seconds} seconds`);
+
+function stepTemplate() {
+  const now = Number(config.get().playback.seekStep) || 5;
+  return STEPS.map((seconds) => ({
+    label: stepLabel(seconds),
+    type: 'radio',
+    checked: seconds === now,
+    click: () => config.set('playback', { ...config.get().playback, seekStep: seconds }), // one setting: both buttons, every window
+  }));
+}
+
+/** Right-click on back / forward N seconds. */
+function showStep(pw) {
+  Menu.buildFromTemplate(stepTemplate()).popup({ window: pw.win });
+}
+
+module.exports = { show, showClose, closeTemplate, showStep, stepTemplate };

@@ -149,6 +149,7 @@ const commands = {
 
   menu: (pw, _payload, manager) => menu.show(pw, manager),
   'menu:close': (pw, _payload, manager) => menu.showClose(pw, manager),
+  'menu:step': (pw) => menu.showStep(pw),
   'copy-link': (pw, { atTime }, manager) => manager.copyLink(pw, !!atTime),
   settings: () => shell.openPath(config.path()),
   devtools: (pw) => pw.overlay.webContents.openDevTools({ mode: 'detach' }),

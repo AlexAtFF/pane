@@ -504,6 +504,8 @@ window.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   // right-click on the X: its own short menu (close this one / the others / all of them)
   if (e.target.closest && e.target.closest('[data-control="close"]')) return void pane.send('menu:close');
+  // right-click on back / forward N seconds: how far they jump (5 s to 1 minute, both at once)
+  if (e.target.closest && e.target.closest('[data-control="step-back"], [data-control="step-forward"]')) return void pane.send('menu:step');
   pane.send('menu');
 });
 
@@ -902,7 +904,7 @@ function buildSheet() {
   for (const k of keymap) {
     if (!k.desc) continue;
     if (!groups.has(k.group)) groups.set(k.group, []);
-    groups.get(k.group).push([k.desc, k.label]);
+    groups.get(k.group).push([typeof k.desc === 'function' ? k.desc(ctx.cfg) : k.desc, k.label]);
   }
   const globals = [];
   for (const [action, keys] of Object.entries(ctx.cfg.globalHotkeys || {})) {

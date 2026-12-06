@@ -53,6 +53,8 @@ export const rateText = (rate) => `${Number((rate || 1).toFixed(2))}×`;
 // Live Twitch can't be rewound, and an ad can't be skipped by seeking.
 const canStep = ({ s }) => !!s.ready && !(s.ad && s.ad.showing) && !(s.isLive && !(s.seekEnd > s.seekStart));
 
+export const stepText = (seconds) => (Number(seconds) === 60 ? '1 minute' : `${seconds} seconds`);
+
 /** Centre button that jumps `playback.seekStep` seconds; the number in the icon is that setting. */
 function stepButton(direction) {
   const back = direction < 0;
@@ -73,7 +75,7 @@ function stepButton(direction) {
     update(button, { cfg }) {
       const seconds = String(cfg.playback.seekStep);
       if (button.lastChild.textContent !== seconds) button.lastChild.textContent = seconds;
-      button.dataset.tip = `${back ? 'Back' : 'Forward'} ${seconds} seconds`;
+      button.dataset.tip = `${back ? 'Back' : 'Forward'} ${stepText(cfg.playback.seekStep)} (right-click to change)`;
     },
   };
 }
@@ -409,7 +411,7 @@ export const controls = [
     id: 'chat',
     slot: 'right',
     icon: 'chat',
-    tip: ({ w }) => (w.chatOpen ? 'Hide live chat' : 'Live chat'),
+    tip: ({ s, w }) => (s.isLive ? (w.chatOpen ? 'Hide live chat' : 'Live chat') : w.chatOpen ? 'Hide chat replay' : 'Chat replay'),
     key: 'H',
     show: ({ s, w }) => !!s.chatAvailable || !!w.chatOpen,
     active: ({ w }) => w.chatOpen,

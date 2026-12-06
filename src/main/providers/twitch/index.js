@@ -34,10 +34,13 @@ module.exports = {
   shareLink: link,
 
   chatUrl(state) {
-    const [kind, login] = split(state.id);
-    return kind === 'channel' && state.isLive && LOGIN.test(login) ? `https://www.twitch.tv/popout/${login}/chat?darkpopout` : null;
+    const [kind, value] = split(state.id);
+    if (kind === 'video' && /^\d+$/.test(value)) return `https://www.twitch.tv/videos/${value}`; // a past broadcast: chat replay (replay.js)
+    return kind === 'channel' && state.isLive && LOGIN.test(value) ? `https://www.twitch.tv/popout/${value}/chat?darkpopout` : null;
   },
-  chatPattern: /^https:\/\/www\.twitch\.tv\/popout\//,
+  chatPattern: /^https:\/\/www\.twitch\.tv\/(popout\/|videos\/\d+)/,
+  // A recording's chat replays beside Twitch's own player: see replay.js.
+  chatReplay: require('./replay'),
 
   // Twitch has no stable thumbnail address for a channel or broadcast, so history uses a frame from the player.
   thumbnail: () => null,
