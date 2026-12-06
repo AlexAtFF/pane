@@ -12,6 +12,11 @@ window.__paneAgentStart &&
       : kind === 'video' ? `video:${(params.get('video') || '').replace(/^v/, '')}`
       : `channel:${(params.get('channel') || '').toLowerCase()}`;
 
+    // Rewinding a live stream (rewind.js): this page plays the broadcast's recording, but for
+    // Pane it is still that live channel, behind live.
+    const rewound = () => (kind === 'video' && desired.rewind && desired.rewind.mode === 'vod' ? desired.rewind : null);
+    const edge = { up: 0, at: 0 }; // how long the stream had been on when it was last seen playing
+
     let instance = null;
     let kicked = false;
     let qualityApplied = false;
@@ -93,7 +98,8 @@ window.__paneAgentStart &&
       const p = player();
       const v = video();
       const signedIn = /(?:^|;\s*)(?:auth-token|login)=/.test(document.cookie);
-      const s = { hasPlayer: !!p && !!v, ready: false, error: pageError(), kind, id: sourceId, signedIn };
+      const back = rewound();
+      const s = { hasPlayer: !!p && !!v, ready: false, error: pageError(), kind: back ? 'channel' : kind, id: back ? `channel:${back.login}` : sourceId, signedIn };
       if (!p || !v) return s;
 
       const duration = call('getDuration');
@@ -103,7 +109,7 @@ window.__paneAgentStart &&
       const name = text('[data-test-selector="stream-info-card-component__title-link"]') || text('[data-a-target="player-info-title"]');
       const headline = text('[data-test-selector="stream-info-card-component__subtitle"]');
       const category = text('[data-a-target="player-info-game-name"]');
-      if (kind === 'channel') {
+      if (kind === 'channel' || back) {
         s.title = name || params.get('channel') || '';
         s.subtitle = category || headline;
       } else if (kind === 'video') {
@@ -134,6 +140,26 @@ window.__paneAgentStart &&
       }
       s.rate = call('getPlaybackRate') || 1;
       s.rates = s.isLive ? [] : [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+      if (s.isLive) {
+        // How long the stream has been on. With a recording to fall back on (desired.rewind)
+        // that is this stream's seek range; while paused the live point keeps moving away.
+        const up = (call('getStartOffset') || 0) + (call('getPosition') || 0);
+        s.uptime = up;
+        if (!s.paused || !edge.at) Object.assign(edge, { up, at: Date.now() });
+        if (desired.rewind && desired.rewind.vod && up > 0) {
+          s.time = up;
+          s.seekEnd = edge.up + (Date.now() - edge.at) / 1000;
+          s.liveHead = !s.paused && s.seekEnd - s.time < 15;
+        }
+      } else if (back) {
+        // The recording, shown as the live stream it is a recording of.
+        s.isLive = true;
+        s.seekEnd = s.duration;
+        s.duration = 0;
+        s.liveHead = false;
+        s.ended = false;
+        s.rewound = String(back.vod);
+      }
       s.volume = call('getVolume');
       s.muted = !!call('isMuted');
 

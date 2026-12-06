@@ -87,6 +87,8 @@ function sanitize(raw) {
     captions: { available: !!captions.available, on: !!captions.on },
     ad: { showing: !!ad.showing, skippable: !!ad.skippable, covered: false },
     chatAvailable: !!raw.chatAvailable,
+    uptime: num(raw.uptime), // a live stream: seconds it has been on
+    rewound: typeof raw.rewound === 'string' && /^\d{1,20}$/.test(raw.rewound) ? raw.rewound : '', // a live stream played from its recording: the recording's id
   };
 }
 
@@ -402,6 +404,7 @@ class PlayerWindow {
     this.accepting = false; // ignore reports from the page we are leaving
     this.stalled = null;
     this.endHandled = false;
+    this.rewind = null;
     this.closeChat();
     this.ensurePage();
     this.state = { source: true, loading: true, provider: provider.name };
@@ -423,6 +426,8 @@ class PlayerWindow {
   reload(opts = {}) {
     if (!this.source) return;
     const s = this.state;
+    // Behind live in a stream's recording: come back there, never at the live point.
+    if (this.rewind && this.rewind.mode === 'vod' && s.ready && s.time > 0) return void this.rewindTo(s.time);
     if (opts.keepTime && this.provider && s.ready && s.id && !s.isLive && s.time > 5) {
       if (this.provider.own) return void this.load({ ...this.source, start: s.time });
       const resumed = providers.parse(this.provider.link(s.id, s.time) || '');
@@ -451,6 +456,7 @@ class PlayerWindow {
     this.closeChat();
     this.source = null;
     this.provider = null;
+    this.rewind = null;
     this.hist = {};
     this.everReady = false;
     this.accepting = false;
@@ -513,7 +519,7 @@ class PlayerWindow {
       const provider = this.provider;
       if (!provider || this.destroyed || wc.isDestroyed()) return;
       const start = (this.source && this.source.start) || 0;
-      const setup = JSON.stringify({ ...this.audio, quality: this.quality, rate: this.rate, blockAds: adblock.enabled(), start });
+      const setup = JSON.stringify({ ...this.audio, quality: this.quality, rate: this.rate, blockAds: adblock.enabled(), start, rewind: this.rewindSetup() });
       const script = `${providers.agentCore};${provider.agent};window.__paneAgent && window.__paneAgent.configure(${setup});0`;
       if (!provider.allFrames) return void wc.executeJavaScript(script, true).catch(() => {});
       try {
@@ -562,7 +568,11 @@ class PlayerWindow {
       this.title = title;
       this.win.setTitle(title);
     }
-    if (this.chatOpen && s.ready && this.provider.chatUrl(s) !== this.chatUrl) this.closeChat();
+    if (this.chatOpen && s.ready && this.provider.chatUrl(s) !== this.chatUrl) {
+      // Another chat belongs to what plays now (a stream's live chat <-> its recording's replay): swap it.
+      this.closeChat();
+      if (this.provider.chatUrl(s)) this.openChat(s);
+    }
     if (s.signedIn !== null) this.manager.noteSignedIn(this.provider.name, s.signedIn);
     s.ad.covered = s.ad.showing && adblock.enabled();
     this.coverAd(s.ad.covered);
@@ -570,6 +580,8 @@ class PlayerWindow {
     this.stateAt = Date.now();
     this.toOverlay('state', this.state);
     this.trackHistory(this.state);
+    this.followRewind(this.state);
+    if (!this.source) return;
     if (this.party) this.party.onState();
     // In a watch party only the host moves the shared queue on.
     const advances = !this.party || this.party.isHost;
@@ -736,8 +748,126 @@ class PlayerWindow {
     }
     // In a watch party, play/pause/seek/speed are shared: the party runs them (party.js).
     if (this.party && !opts.fromParty && this.party.localAction(name, arg)) return;
+    if (this.rewindCommand(name, arg)) return;
     const js = `window.__paneAgent && window.__paneAgent.cmd(${JSON.stringify(String(name))}, ${JSON.stringify(arg === undefined ? null : arg)});0`;
     this.page.webContents.executeJavaScript(js, true).catch(() => {});
+  }
+
+  // ---- rewinding a live stream (a provider's `rewind`; see providers/twitch/rewind.js) --------
+
+  /** What the page's agent is told: the recording of the broadcast that is live, if there is one. */
+  rewindSetup() {
+    const r = this.rewind;
+    return r && r.vod ? { vod: r.vod, login: r.login, mode: r.mode } : null;
+  }
+
+  /** Called with every state: look for the recording once, and go live again when the recording runs out. */
+  followRewind(s) {
+    const tool = this.provider && this.provider.rewind;
+    if (!tool || !s.ready || !s.isLive) return;
+    const r = this.rewind;
+    if (this.party) {
+      // Not in a watch party (rewind.js says why): back to plain live.
+      if (!r || !r.vod) return;
+      if (r.mode === 'vod') return void this.rewindLive();
+      this.rewind = null;
+      this.configureAgent({ rewind: null });
+      return;
+    }
+    if (r && r.vod && r.mode === 'vod') {
+      // Caught up with the stream (a faster speed, or the recording stopped growing): live again.
+      if (s.rewound && s.seekEnd > 0 && s.seekEnd - s.time < tool.HEAD * 0.6) this.rewindLive();
+      return;
+    }
+    const login = tool.login(s.id);
+    if (!login || !(s.uptime > 0)) return;
+    const now = Date.now();
+    if (r && (r.vod || r.looking || r.login !== login || now < r.retryAt)) return;
+    // A stream that has only just started has no recording listed yet: look again later, a few times.
+    const tries = r ? r.tries + 1 : 1;
+    if (tries > 4) return;
+    const mine = (this.rewind = { login, vod: null, mode: 'live', looking: true, tries, retryAt: 0 });
+    tool.find(login, s.uptime, PARTITION).then((vod) => {
+      if (this.rewind !== mine) return;
+      mine.looking = false;
+      mine.retryAt = Date.now() + 4 * 60 * 1000;
+      if (!vod || this.destroyed || this.party) return;
+      mine.vod = vod;
+      this.configureAgent({ rewind: this.rewindSetup() });
+    });
+  }
+
+  configureAgent(opts) {
+    if (!this.page) return;
+    this.page.webContents.executeJavaScript(`window.__paneAgent && window.__paneAgent.configure(${JSON.stringify(opts)});0`, true).catch(() => {});
+  }
+
+  /**
+   * Seeking in a live stream that has a recording. Live page: going back loads the recording
+   * there (and so does resuming after a pause: you carry on where you stopped, not at the live
+   * point). Recording: going to the end loads the live page. True when the command was taken.
+   */
+  rewindCommand(name, arg) {
+    const r = this.rewind;
+    const tool = this.provider && this.provider.rewind;
+    const s = this.state;
+    if (!tool || !r || !r.vod || !s.ready || !s.isLive) return false;
+    const end = s.seekEnd;
+    let target = null;
+    if (name === 'seek') target = num(arg, NaN);
+    else if (name === 'seekBy') target = s.time + num(arg, NaN);
+    else if (name === 'seekFraction') target = end * clamp(num(arg, NaN), 0, 1);
+    if (r.mode === 'live') {
+      if (target !== null) {
+        // The recording trails the stream, so the nearest place to land is a little behind live.
+        if (Number.isFinite(target) && target < end - 1) this.rewindTo(Math.max(0, Math.min(target, end - tool.HEAD - 5)));
+        return true; // forward from live: there is nothing there
+      }
+      if ((name === 'play' || name === 'toggle') && s.paused && end - s.time > tool.HEAD) {
+        this.rewindTo(s.time);
+        return true;
+      }
+      return false;
+    }
+    if (name === 'goLive' || (target !== null && Number.isFinite(target) && target > end - tool.HEAD)) {
+      this.rewindLive();
+      return true;
+    }
+    return false;
+  }
+
+  /** Play the live stream's recording from `time` seconds into the broadcast. */
+  rewindTo(time) {
+    const r = this.rewind;
+    if (!r || !r.vod || !this.page) return;
+    r.mode = 'vod';
+    this.swapPage(this.provider.rewind.url(r.vod, time));
+  }
+
+  /** Back to the live stream itself. */
+  rewindLive() {
+    const r = this.rewind;
+    if (!r || !this.page || !this.source) return;
+    r.mode = 'live';
+    this.swapPage(this.source.url);
+  }
+
+  /** Another page for the same source (a stream <-> its recording): the spinner shows until it plays. */
+  swapPage(url) {
+    const page = this.page;
+    const source = this.source;
+    this.everReady = false;
+    this.accepting = false;
+    this.stalled = null;
+    this.state = { ...this.state, ready: false, loading: true, error: null };
+    this.toOverlay('state', this.state);
+    clearTimeout(this.loadTimer);
+    this.loadTimer = setTimeout(() => this.checkLoaded(), 25000);
+    this.coverAd(false);
+    adblock.prepare(page.webContents).then(() => {
+      if (this.destroyed || this.page !== page || this.source !== source) return;
+      page.webContents.loadURL(url).catch(() => {});
+    });
   }
 
   /**
@@ -909,8 +1039,8 @@ class PlayerWindow {
     else this.openChat();
   }
 
-  openChat() {
-    const url = this.provider ? this.provider.chatUrl(this.state) : null;
+  openChat(state = this.state) {
+    const url = this.provider ? this.provider.chatUrl(state) : null;
     if (this.destroyed || this.chatOpen || !url) return;
     if (this.chatView) {
       // still sliding away from a close: drop it now

@@ -35,12 +35,16 @@ module.exports = {
 
   chatUrl(state) {
     const [kind, value] = split(state.id);
+    // A live stream being watched from its recording: live chat would give away what comes next.
+    if (state.rewound && /^\d+$/.test(state.rewound)) return `https://www.twitch.tv/videos/${state.rewound}`;
     if (kind === 'video' && /^\d+$/.test(value)) return `https://www.twitch.tv/videos/${value}`; // a past broadcast: chat replay (replay.js)
     return kind === 'channel' && state.isLive && LOGIN.test(value) ? `https://www.twitch.tv/popout/${value}/chat?darkpopout` : null;
   },
   chatPattern: /^https:\/\/www\.twitch\.tv\/(popout\/|videos\/\d+)/,
   // A recording's chat replays beside Twitch's own player: see replay.js.
   chatReplay: require('./replay'),
+  // A live stream can be rewound when its broadcast is being kept: see rewind.js.
+  rewind: require('./rewind'),
 
   // Twitch has no stable thumbnail address for a channel or broadcast, so history uses a frame from the player.
   thumbnail: () => null,

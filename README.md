@@ -13,6 +13,7 @@ Each window is frameless and locked to the video's shape, so there are no black 
 - Plays video files from your PC: drop them on a window, or right-click > Open file… (Ctrl+O). MP4, MOV, MKV and WebM play as they are; AVI, WMV and other formats play when [FFmpeg](https://ffmpeg.org/) is installed on the PC (Pane doesn't include it).
 - Shows nothing about the video unless you hover: no title, no viewer count, no permanent chrome.
 - Hover controls: back, new window, pin on top, play/pause and step buttons in the middle, seek bar, volume, captions, live chat panel, quality and speed, full screen.
+- Rewind a live Twitch stream: when the channel keeps its broadcasts, a live stream has a seek bar, and pausing then resuming carries on where you stopped instead of jumping to live.
 - Chat replay for Twitch past broadcasts: the chat button shows what chat said at the moment you are watching, and follows along as you seek.
 - Right-click the back / forward buttons in the middle to pick how far they jump: 5, 10, 15, 30 seconds or 1 minute.
 - Speed slider right on the bar: anything from 0.25x to 3x in 0.05 steps (1.05x if you like).
