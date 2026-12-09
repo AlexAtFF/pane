@@ -2,7 +2,7 @@
 // App entry point: owns the set of video windows and everything app-wide
 // (settings, global hotkeys, clipboard watching, accounts, watch history).
 
-const { app, ipcMain, clipboard, nativeTheme, Menu, screen, dialog, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, clipboard, nativeTheme, Menu, screen, dialog, protocol } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -222,6 +222,7 @@ const manager = {
     }
     if (this.active === pw) this.active = [...this.windows].pop() || null;
     this.refreshPriority();
+    quitWhenNothingShown();
   },
 
   setActive(pw) {
@@ -507,6 +508,35 @@ function wireIpc() {
     return pw && run ? run(pw, payload || {}, manager) : null;
   });
 }
+
+// Pane has no tray icon and nothing to do in the background: when its last window is gone, so
+// is Pane. Electron's 'window-all-closed' can't be relied on for that, because the windows
+// nobody sees (the friends page, a watch party's page, the look-up for a Twitch recording)
+// count as windows too: with the friends page open it never fired, and Pane stayed running
+// with its hotkeys (the media keys) still taken. So this counts the windows a person can see:
+// player windows, plus any other window that is shown (the sign-in window).
+let leaving = false;
+function quitWhenNothingShown() {
+  if (leaving) return;
+  setImmediate(() => {
+    if (leaving) return;
+    if ([...manager.windows].some((pw) => !pw.destroyed)) return;
+    if (BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())) return;
+    app.quit();
+  });
+}
+app.on('browser-window-created', (_event, win) => win.on('closed', quitWhenNothingShown));
+app.on('before-quit', () => {
+  if (leaving) return;
+  leaving = true;
+  // Nothing may hold the quit up: a hidden page that won't close is left behind by force.
+  setTimeout(() => {
+    try {
+      history.flush();
+    } catch {}
+    app.exit(0);
+  }, 4000).unref();
+});
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
