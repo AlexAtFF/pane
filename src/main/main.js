@@ -91,6 +91,8 @@ const manager = {
     } else if (this.lastSize) {
       options.size = this.lastSize;
     }
+    // A new window opens stuck to the right side of the one it was opened from (magnets.seatBeside).
+    options.seat = near ? magnets.seatBeside(near) : null;
     const pw = new PlayerWindow(this, options);
     this.windows.add(pw);
     this.overlays.set(pw.overlay.webContents.id, pw);

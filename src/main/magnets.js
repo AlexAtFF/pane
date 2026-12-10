@@ -50,6 +50,8 @@ let sizing = null; // the group resize in progress
 let recoil = null; // the windows giving way after a hit
 let springs = new Set(); // spring-back animations still running
 let seamTimer = null;
+const together = new WeakMap(); // window -> the windows of its group, as last seen on the screen
+let folding = false; // minimizing / restoring a group ourselves
 const sentSeams = new WeakMap(); // window -> the seams it was last told (as text)
 const test = { cursor: null, button: null, area: null };
 
@@ -646,6 +648,7 @@ function refreshSeams() {
   seamTimer = null;
   if (!manager) return;
   if (session || sizing) return void refreshSoon();
+  syncPins();
   const all = enabled() ? items() : [];
   for (const pw of manager.windows) {
     if (pw.destroyed) continue;
@@ -692,6 +695,112 @@ function seamsFor(pw, panel) {
   }
 }
 
+/**
+ * Where a new window opened from `near` goes: flush against its right side, the same height,
+ * as wide as its picture. A spot that is taken moves on to the right of whatever is there; with
+ * no room left on the screen that way, the same under `near`. Null when neither fits (or
+ * magnets are off): the caller then opens it the old way. Visible pixels.
+ */
+function seatBeside(near) {
+  if (!enabled() || session || sizing || !near || near.destroyed) return null;
+  const all = items();
+  const me = all.find((i) => i.pw === near);
+  if (!me) return null;
+  const taken = all.map((i) => i.rect);
+  for (const pw of manager.windows) if (!pw.destroyed && pw.seat && !pw.win.isVisible()) taken.push(pw.seat); // opened a moment ago, not shown yet
+  const width = Math.max(1, me.rect.width - Math.round(near.shownPx * scaleOf(near)));
+  const height = me.rect.height;
+  const g = guardFor(me.rect);
+  const hit = (r) => taken.find((o) => Math.min(r.x + r.width, o.x + o.width) - Math.max(r.x, o.x) > 2 && Math.min(r.y + r.height, o.y + o.height) - Math.max(r.y, o.y) > 2);
+  const fits = (r) => !!g && r.x >= g.a.x - 2 && r.y >= g.a.y - 2 && r.x + r.width <= g.a.x + g.a.width + 2 && r.y + r.height <= g.a.y + g.a.height + 2;
+  const walk = (r, axis) => {
+    for (let n = 0; n < 24; n++) {
+      const o = hit(r);
+      if (!o) return fits(r) ? r : null;
+      r = axis === 'x' ? { ...r, x: o.x + o.width } : { ...r, y: o.y + o.height };
+    }
+    return null;
+  };
+  return walk({ x: me.rect.x + me.rect.width, y: me.rect.y, width, height }, 'x') || walk({ x: me.rect.x, y: me.rect.y + height, width, height }, 'y');
+}
+
+/** The windows stuck together with `pw`, itself included. */
+function groupOf(pw) {
+  const all = enabled() ? items() : [];
+  if (!all.some((i) => i.pw === pw)) return [pw];
+  const ids = magnet.group(pw.win.id, all, scaleOf(pw));
+  return all.filter((i) => ids.includes(i.id)).map((i) => i.pw);
+}
+
+/**
+ * "Always on top" is a group's: every window stuck to one that was pinned is on top with it, and
+ * a window that comes off (or whose pinned neighbour does) goes back to normal. Runs with the
+ * seams, so after every drop, resize, close and settings change, and straight away on a pin.
+ */
+function syncPins() {
+  if (!manager) return;
+  const all = enabled() ? items() : [];
+  const done = new Set();
+  // which windows are together right now: a minimized window has no place on the screen to
+  // work that out from, so onMinimize() needs it from before
+  for (const pw of manager.windows) {
+    const me = all.find((i) => i.pw === pw);
+    if (!me) continue;
+    const ids = magnet.group(me.id, all, scaleOf(pw));
+    together.set(pw, all.filter((i) => ids.includes(i.id)).map((i) => i.pw));
+  }
+  for (const pw of manager.windows) {
+    if (pw.destroyed || done.has(pw)) continue;
+    const me = all.find((i) => i.pw === pw);
+    const ids = me ? magnet.group(me.id, all, scaleOf(pw)) : [];
+    const group = me ? all.filter((i) => ids.includes(i.id)).map((i) => i.pw) : [pw];
+    if (!group.includes(pw)) group.push(pw);
+    const on = group.some((m) => m.pinOwn);
+    for (const m of group) {
+      done.add(m);
+      m.setOnTop(on);
+    }
+  }
+}
+
+/**
+ * A window was minimized: the windows stuck to it are minimized too. They remember each other
+ * (`pw.folded`), so bringing any one of them back brings them all back (onRestore).
+ */
+function onMinimize(pw) {
+  if (folding || !enabled()) return;
+  const group = (together.get(pw) || []).filter((m) => !m.destroyed);
+  if (group.length < 2 || !group.includes(pw)) return;
+  folding = true;
+  try {
+    for (const m of group) {
+      m.folded = group;
+      if (m !== pw && !m.win.isMinimized()) m.win.minimize();
+    }
+  } finally {
+    folding = false;
+  }
+}
+
+/** A window came back from the taskbar: so do the ones that went down with it, behind it. */
+function onRestore(pw) {
+  const group = pw.folded;
+  if (!group || folding) return;
+  folding = true;
+  try {
+    for (const m of group) m.folded = null;
+    for (const m of group) {
+      if (m === pw || m.destroyed || !m.win.isMinimized()) continue;
+      m.win.showInactive(); // back where it was, without taking the focus from the one clicked
+      if (m.win.isMinimized()) m.win.restore();
+    }
+    if (!pw.destroyed && !test.cursor) pw.win.moveTop();
+  } finally {
+    folding = false;
+  }
+  refreshSoon();
+}
+
 /** One window of a group was brought to the front: the others come too (without the focus). */
 function onFocus(pw) {
   if (!enabled() || session || sizing) return;
@@ -727,4 +836,4 @@ function state() {
   return session ? { kind: session.kind, phase: session.phase, system: session.system, off: { ...session.off }, contact: { ...session.contact } } : null;
 }
 
-module.exports = { init, startDrag, startVideoDrag, startGroupDrag, pointerUp, onWillMove, onMoved, onWillResize, onResized, onFocus, forget, rightOf, refreshSoon, refreshSeams, seamsFor, resizeGuard, state, test, items };
+module.exports = { init, startDrag, startVideoDrag, startGroupDrag, pointerUp, onWillMove, onMoved, onWillResize, onResized, onFocus, forget, rightOf, groupOf, seatBeside, syncPins, onMinimize, onRestore, refreshSoon, refreshSeams, seamsFor, resizeGuard, state, test, items };

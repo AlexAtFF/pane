@@ -164,12 +164,22 @@ class PlayerWindow {
     this.win.setAspectRatio(this.ratio);
     this.layout();
     this.bindWindowEvents();
+    // Opened beside another window (manager.create): its place, in visible pixels, so the seam
+    // is flush. Set now, and again once it is shown: a hidden window's border can't be measured.
+    this.seat = opts.seat || null;
+    if (this.seat) drag.setPixelBounds(this.win, this.seat);
   }
 
   reveal() {
     if (this.destroyed || this.win.isVisible()) return;
     if (QUIET) this.win.showInactive();
     else this.win.show();
+    if (this.seat) {
+      drag.setPixelBounds(this.win, this.seat);
+      this.seat = null;
+      this.layout();
+      magnets.refreshSoon();
+    }
   }
 
   bindWindowEvents() {
@@ -198,6 +208,8 @@ class PlayerWindow {
         this.manager.refreshPriority();
       });
     }
+    win.on('minimize', () => magnets.onMinimize(this)); // the windows stuck to it go down with it
+    win.on('restore', () => magnets.onRestore(this)); // and come back with it
     for (const event of ['maximize', 'unmaximize', 'restore', 'minimize', 'show', 'hide', 'enter-full-screen', 'leave-full-screen', 'move', 'resize']) win.on(event, () => magnets.refreshSoon());
     win.on('enter-full-screen', () => {
       this.layout();
@@ -1020,8 +1032,24 @@ class PlayerWindow {
     else win.maximize();
   }
 
+  /**
+   * A pin belongs to the whole magnet group: windows stuck to a pinned one are kept on top with
+   * it (magnets.syncPins), or other apps' windows would show through the middle of the group.
+   * `pinOwn` is the window the pin was put on; the others only have it while they are stuck to
+   * it. The button shows on top / not on top for all of them, and taking it off anywhere takes
+   * it off the group.
+   */
   togglePin() {
     const next = !this.win.isAlwaysOnTop();
+    for (const m of magnets.groupOf(this)) m.pinOwn = false;
+    this.pinOwn = next;
+    magnets.syncPins();
+    return next;
+  }
+
+  /** Put the window on top of everything, or back among the other apps' windows. */
+  setOnTop(next) {
+    if (this.destroyed || this.win.isAlwaysOnTop() === next) return;
     // 'screen-saver', not Electron's default level: the default keeps the window just BELOW
     // the taskbar and puts it back there every time it is clicked. While another app is
     // full screen Windows drops the taskbar behind that app, so a click on a pinned Pane
@@ -1029,7 +1057,6 @@ class PlayerWindow {
     this.win.setAlwaysOnTop(next, 'screen-saver');
     this.sendWinState();
     this.manager.refreshPriority();
-    return next;
   }
 
   // ---- live chat --------------------------------------------------------------
